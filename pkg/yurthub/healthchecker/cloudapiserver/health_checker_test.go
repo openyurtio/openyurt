@@ -38,6 +38,9 @@ import (
 	"github.com/openyurtio/openyurt/pkg/yurthub/cachemanager"
 	"github.com/openyurtio/openyurt/pkg/yurthub/storage/disk"
 	"github.com/openyurtio/openyurt/pkg/yurthub/transport"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -261,6 +264,106 @@ func TestNewCloudAPIServerHealthChecker(t *testing.T) {
 			close(stopCh)
 		})
 	}
+
+	if err := os.RemoveAll(rootDir); err != nil {
+		t.Errorf("Got error %v, unable to remove path %s", err, rootDir)
+	}
+}
+
+// TestGetProberWithEmptyServers tests that getProber() returns nil gracefully
+// when no remote servers are configured (prevents division by zero and index out of range panic)
+func TestGetProberWithEmptyServers(t *testing.T) {
+	stopCh := make(chan struct{})
+	store, err := disk.NewDiskStorage(rootDir)
+	require.NoError(t, err)
+
+	cfg := &config.YurtHubConfiguration{
+		RemoteServers:             []*url.URL{},
+		StorageWrapper:            cachemanager.NewStorageWrapper(store),
+		NodeName:                  "test-node",
+		HeartbeatFailedRetry:      2,
+		HeartbeatHealthyThreshold: 1,
+		HeartbeatIntervalSeconds:  3,
+		KubeletHealthGracePeriod:  40,
+	}
+	cfg.TransportAndDirectClientManager = transport.NewFakeTransportManager(http.StatusOK, map[string]kubernetes.Interface{})
+
+	checker, err := NewCloudAPIServerHealthChecker(cfg, stopCh)
+	require.NoError(t, err)
+
+	// Should not panic, should return nil
+	hc := checker.(*cloudAPIServerHealthChecker)
+	prober := hc.getProber()
+	assert.Nil(t, prober)
+
+	close(stopCh)
+
+	if err := os.RemoveAll(rootDir); err != nil {
+		t.Errorf("Got error %v, unable to remove path %s", err, rootDir)
+	}
+}
+
+// TestGetProberWithMissingProber tests that getProber() returns nil gracefully
+// when remote server is configured but prober is not created (e.g., clientset creation failed)
+func TestGetProberWithMissingProber(t *testing.T) {
+	stopCh := make(chan struct{})
+	store, err := disk.NewDiskStorage(rootDir)
+	require.NoError(t, err)
+
+	server := &url.URL{Host: "127.0.0.1:18080"}
+	cfg := &config.YurtHubConfiguration{
+		RemoteServers:             []*url.URL{server},
+		StorageWrapper:            cachemanager.NewStorageWrapper(store),
+		NodeName:                  "test-node",
+		HeartbeatFailedRetry:      2,
+		HeartbeatHealthyThreshold: 1,
+		HeartbeatIntervalSeconds:  3,
+		KubeletHealthGracePeriod:  40,
+	}
+	// Empty clientset map - prober won't be created for the server
+	cfg.TransportAndDirectClientManager = transport.NewFakeTransportManager(http.StatusOK, map[string]kubernetes.Interface{})
+
+	checker, err := NewCloudAPIServerHealthChecker(cfg, stopCh)
+	require.NoError(t, err)
+
+	// Should not panic, should return nil (prober missing from map)
+	hc := checker.(*cloudAPIServerHealthChecker)
+	prober := hc.getProber()
+	assert.Nil(t, prober)
+
+	close(stopCh)
+
+	if err := os.RemoveAll(rootDir); err != nil {
+		t.Errorf("Got error %v, unable to remove path %s", err, rootDir)
+	}
+}
+
+// TestRunWithEmptyServersDoesNotPanic tests that the run() goroutine doesn't panic
+// when no remote servers are configured
+func TestRunWithEmptyServersDoesNotPanic(t *testing.T) {
+	stopCh := make(chan struct{})
+	store, err := disk.NewDiskStorage(rootDir)
+	require.NoError(t, err)
+
+	cfg := &config.YurtHubConfiguration{
+		RemoteServers:             []*url.URL{},
+		StorageWrapper:            cachemanager.NewStorageWrapper(store),
+		NodeName:                  "test-node",
+		HeartbeatFailedRetry:      2,
+		HeartbeatHealthyThreshold: 1,
+		HeartbeatIntervalSeconds:  1, // Short interval for test
+		KubeletHealthGracePeriod:  40,
+	}
+	cfg.TransportAndDirectClientManager = transport.NewFakeTransportManager(http.StatusOK, map[string]kubernetes.Interface{})
+
+	_, err = NewCloudAPIServerHealthChecker(cfg, stopCh)
+	require.NoError(t, err)
+
+	// Let run() execute a few ticks (it should skip gracefully due to empty servers)
+	time.Sleep(3 * time.Second)
+
+	// Should not panic
+	close(stopCh)
 
 	if err := os.RemoveAll(rootDir); err != nil {
 		t.Errorf("Got error %v, unable to remove path %s", err, rootDir)
