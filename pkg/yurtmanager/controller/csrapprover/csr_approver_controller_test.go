@@ -65,6 +65,7 @@ func TestReconcile(t *testing.T) {
 					Namespace: "default",
 				},
 				Spec: certificatesv1.CertificateSigningRequestSpec{
+					Username:   "system:node:xxx",
 					SignerName: certificatesv1.KubeletServingSignerName,
 					Usages: []certificatesv1.KeyUsage{
 						certificatesv1.UsageDigitalSignature,
@@ -83,6 +84,7 @@ func TestReconcile(t *testing.T) {
 					Namespace: "default",
 				},
 				Spec: certificatesv1.CertificateSigningRequestSpec{
+					Username:   "system:node:xxx",
 					SignerName: certificatesv1.KubeletServingSignerName,
 					Usages: []certificatesv1.KeyUsage{
 						certificatesv1.UsageDigitalSignature,
@@ -173,6 +175,7 @@ func TestReconcile(t *testing.T) {
 					Namespace: "default",
 				},
 				Spec: certificatesv1.CertificateSigningRequestSpec{
+					Username:   "system:node:xxx",
 					SignerName: certificatesv1.KubeletServingSignerName,
 					Usages: []certificatesv1.KeyUsage{
 						certificatesv1.UsageDigitalSignature,
@@ -191,6 +194,7 @@ func TestReconcile(t *testing.T) {
 					Namespace: "default",
 				},
 				Spec: certificatesv1.CertificateSigningRequestSpec{
+					Username:   "system:node:xxx",
 					SignerName: certificatesv1.KubeletServingSignerName,
 					Usages: []certificatesv1.KeyUsage{
 						certificatesv1.UsageDigitalSignature,
@@ -863,6 +867,21 @@ func TestReconcileNonRavenCSR(t *testing.T) {
 			name: "other TLS server", commonName: "system:node:worker", organization: []string{user.NodesGroup},
 			signerName: certificatesv1.KubeletServingSignerName, username: "system:node:worker",
 			authUsage: certificatesv1.UsageServerAuth, wantApproved: true,
+		},
+		{
+			name: "TLS server from bootstrap token", commonName: "system:node:worker", organization: []string{user.NodesGroup},
+			signerName: certificatesv1.KubeletServingSignerName, username: "system:bootstrap:abcdef",
+			authUsage: certificatesv1.UsageServerAuth, wantApproved: false,
+		},
+		{
+			name: "TLS server from another node", commonName: "system:node:worker", organization: []string{user.NodesGroup},
+			signerName: certificatesv1.KubeletServingSignerName, username: "system:node:other",
+			authUsage: certificatesv1.UsageServerAuth, wantApproved: false,
+		},
+		{
+			name: "TLS server from service account", commonName: "system:node:worker", organization: []string{user.NodesGroup},
+			signerName: certificatesv1.KubeletServingSignerName, username: "system:serviceaccount:default:attacker",
+			authUsage: certificatesv1.UsageServerAuth, wantApproved: false,
 		},
 	}
 	for _, tc := range testcases {

@@ -86,7 +86,7 @@ var (
 			successMsg: "Auto approving yurthub node client certificate",
 		},
 		{
-			recognize:  isYurtTLSServerCert,
+			recognize:  isYurtHubServerCert,
 			successMsg: "Auto approving openyurt tls server certificate",
 		},
 		{
@@ -388,11 +388,24 @@ func isYurtTLSServerCert(csr *certificatesv1.CertificateSigningRequest, x509cr *
 		return false
 	}
 
-	if strings.HasPrefix(csr.Spec.Username, "system:node:") && csr.Spec.Username != x509cr.Subject.CommonName {
+	if !serverRequiredUsages.Equal(usagesToSet(csr.Spec.Usages)) {
 		return false
 	}
 
-	if !serverRequiredUsages.Equal(usagesToSet(csr.Spec.Usages)) {
+	return true
+}
+
+// isYurtHubServerCert is used to recognize csr from yurthub https server. yurthub requests the
+// certificate with its node client certificate, and the certificate carries the kube-apiserver
+// service names as SANs, so only the node named in the CommonName may request it.
+func isYurtHubServerCert(csr *certificatesv1.CertificateSigningRequest, x509cr *x509.CertificateRequest) bool {
+	if !isYurtTLSServerCert(csr, x509cr) {
+		return false
+	}
+
+	if csr.Spec.Username != x509cr.Subject.CommonName {
+		klog.Warningf("CSR %s: requester username %q does not match requested CommonName %q",
+			csr.Name, csr.Spec.Username, x509cr.Subject.CommonName)
 		return false
 	}
 
