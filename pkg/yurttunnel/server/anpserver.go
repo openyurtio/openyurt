@@ -169,6 +169,18 @@ func runMasterServer(handler http.Handler,
 	return nil
 }
 
+// agentServerTLSConfig returns the tls configuration of the grpc server that
+// yurttunnel agents connect to. The shared server configuration verifies a
+// client certificate only when the peer offers one, which the master server
+// needs for cloud clients that authenticate with a bearer token, but an agent
+// that does not authenticate itself can register a tunnel backend for any
+// node, so a certificate signed by the cluster CA is required here.
+func agentServerTLSConfig(tlsCfg *tls.Config) *tls.Config {
+	agentTLSCfg := tlsCfg.Clone()
+	agentTLSCfg.ClientAuth = tls.RequireAndVerifyClientCert
+	return agentTLSCfg
+}
+
 // runAgentServer runs a grpc server that handles connections from the yurttunel-agent
 // NOTE agent server is responsible for managing grpc connection yurttunel-server
 // and yurttunnel-agent, and the proxy server is responsible for redirecting requests
@@ -176,7 +188,7 @@ func runMasterServer(handler http.Handler,
 func runAgentServer(tlsCfg *tls.Config,
 	agentServerAddr string,
 	proxyServer *anpserver.ProxyServer) error {
-	serverOption := grpc.Creds(credentials.NewTLS(tlsCfg))
+	serverOption := grpc.Creds(credentials.NewTLS(agentServerTLSConfig(tlsCfg)))
 
 	ka := keepalive.ServerParameters{
 		// Ping the client if it is idle for `Time` seconds to ensure the
