@@ -20,6 +20,8 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -27,6 +29,7 @@ import (
 	"k8s.io/apiserver/pkg/authentication/user"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/util/cert"
 
 	"github.com/openyurtio/openyurt/pkg/projectinfo"
 	"github.com/openyurtio/openyurt/pkg/util/certmanager/store"
@@ -52,6 +55,52 @@ func TestNewCertManagerFactoryWithFnAndStore(t *testing.T) {
 	if _, ok := interface{}(cmf).(CertManagerFactory); !ok {
 		t.Errorf("expect CertManagerFactory object, but got %v", cmf)
 	}
+}
+
+func TestNewStoreIsNotSharedBetweenComponents(t *testing.T) {
+	serverDir := t.TempDir()
+	proxyClientDir := t.TempDir()
+
+	certPEM, keyPEM, err := cert.GenerateSelfSignedCertKey("yurt-tunnel-server", nil, nil)
+	if err != nil {
+		t.Fatalf("could not generate a cert/key pair, %v", err)
+	}
+	pairFile := filepath.Join(serverDir, projectinfo.GetServerName()+"-current.pem")
+	if err := os.WriteFile(pairFile, append(certPEM, keyPEM...), 0600); err != nil {
+		t.Fatalf("could not write %s, %v", pairFile, err)
+	}
+
+	fc := NewCertManagerFactory(&fake.Clientset{})
+	serverCertMgr, err := fc.New(&CertManagerConfig{
+		ComponentName:  projectinfo.GetServerName(),
+		CertDir:        serverDir,
+		SignerName:     certificatesv1.KubeletServingSignerName,
+		CommonName:     fmt.Sprintf("system:node:%s", constants.YurtTunnelServerNodeName),
+		Organizations:  []string{user.NodesGroup},
+		ForServerUsage: true,
+	})
+	if err != nil {
+		t.Fatalf("could not create the cert manager of %s, %v", projectinfo.GetServerName(), err)
+	}
+	if serverCertMgr.Current() == nil {
+		t.Fatalf("expect the cert manager of %s to load the cert/key pair at %s", projectinfo.GetServerName(), pairFile)
+	}
+
+	proxyClientCertMgr, err := fc.New(&CertManagerConfig{
+		ComponentName: fmt.Sprintf("%s-proxy-client", projectinfo.GetServerName()),
+		CertDir:       proxyClientDir,
+		SignerName:    certificatesv1.KubeAPIServerClientSignerName,
+		CommonName:    constants.YurtTunnelProxyClientCSRCN,
+		Organizations: []string{constants.YurtTunnelCSROrg},
+	})
+	if err != nil {
+		t.Fatalf("could not create the cert manager of the tunnel proxy client, %v", err)
+	}
+	if c := proxyClientCertMgr.Current(); c != nil {
+		t.Fatalf("\t%s\texpect no cert for the tunnel proxy client, but got the one of %s(CN=%s)",
+			failed, projectinfo.GetServerName(), c.Leaf.Subject.CommonName)
+	}
+	t.Logf("\t%s\teach component uses its own cert/key store", succeed)
 }
 
 func TestNew(t *testing.T) {
