@@ -100,9 +100,12 @@ func NewCertManagerFactoryWithFnAndStore(clientsetFn certificate.ClientsetFunc, 
 }
 
 func (f *factory) New(cfg *CertManagerConfig) (certificate.Manager, error) {
-	var err error
-	if util.IsNil(f.fileStore) {
-		f.fileStore, err = store.NewFileStoreWrapper(cfg.ComponentName, cfg.CertDir, cfg.CertDir, "", "")
+	// resolve the store on every call, because one factory is used for several
+	// components and each component keeps its cert/key pair in its own file.
+	fileStore := f.fileStore
+	if util.IsNil(fileStore) {
+		var err error
+		fileStore, err = store.NewFileStoreWrapper(cfg.ComponentName, cfg.CertDir, cfg.CertDir, "", "")
 		if err != nil {
 			return nil, fmt.Errorf("could not initialize the server certificate store: %w", err)
 		}
@@ -157,6 +160,6 @@ func (f *factory) New(cfg *CertManagerConfig) (certificate.Manager, error) {
 		SignerName:       cfg.SignerName,
 		GetTemplate:      getTemplate,
 		Usages:           usages,
-		CertificateStore: f.fileStore,
+		CertificateStore: fileStore,
 	})
 }
