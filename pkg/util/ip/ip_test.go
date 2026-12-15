@@ -54,6 +54,16 @@ func TestRemoveDupIPs(t *testing.T) {
 		expectedIps []net.IP
 	}{
 		{
+			"retain the first representation of an IPv4 address",
+			[]net.IP{net.IP{192, 0, 2, 1}, net.ParseIP("2001:db8::1"), net.ParseIP("192.0.2.1")},
+			[]net.IP{net.IP{192, 0, 2, 1}, net.ParseIP("2001:db8::1")},
+		},
+		{
+			"mapped IPv4 before four-byte IPv4",
+			[]net.IP{net.ParseIP("::ffff:192.0.2.1"), net.IP{192, 0, 2, 1}},
+			[]net.IP{net.ParseIP("::ffff:192.0.2.1")},
+		},
+		{
 			"no duplication",
 			[]net.IP{[]byte("1.1.1.1")},
 			[]net.IP{[]byte("1.1.1.1")},
