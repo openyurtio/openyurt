@@ -70,10 +70,18 @@ func JoinIPStrings(ips []net.IP) string {
 // RemoveDupIPs removes duplicate ips from the ip list and returns a new created list
 func RemoveDupIPs(ips []net.IP) []net.IP {
 	results := make([]net.IP, 0, len(ips))
-	temp := map[string]bool{}
+	seen := make(map[string]bool, len(ips))
 	for _, ip := range ips {
-		if _, ok := temp[string(ip)]; ip != nil && !ok {
-			temp[string(ip)] = true
+		if ip == nil {
+			continue
+		}
+		// net.IP.Equal treats four-byte and IPv4-mapped addresses as equal.
+		key := ip
+		if v4 := ip.To4(); v4 != nil {
+			key = v4
+		}
+		if !seen[string(key)] {
+			seen[string(key)] = true
 			results = append(results, ip)
 		}
 	}
