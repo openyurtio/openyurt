@@ -113,10 +113,12 @@ func Untar(tarFile, dest string) error {
 			}
 			return err
 		}
-		destFile := filepath.Join(dest, hdr.Name)
+		destFile := filepath.Join(cleanDest, hdr.Name)
 
 		// This ensures the file path does not escape the destination directory.
-		if !strings.HasPrefix(filepath.Clean(destFile), cleanDest) {
+		// The separator matters: without it a sibling whose name merely extends
+		// cleanDest, such as "<dest>-x/evil", passes the prefix test.
+		if destFile != cleanDest && !strings.HasPrefix(destFile, cleanDest+string(os.PathSeparator)) {
 			return fmt.Errorf("illegal file path in tar archive: %s", hdr.Name)
 		}
 		if hdr.Typeflag == tar.TypeDir {
