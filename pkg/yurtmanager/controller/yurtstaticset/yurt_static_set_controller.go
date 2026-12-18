@@ -68,7 +68,10 @@ const (
 	UpgradeWorkerPodPrefix     = "yss-upgrade-worker-"
 	UpgradeWorkerContainerName = "upgrade-worker"
 
-	ArgTmpl = "/usr/local/bin/node-servant static-pod-upgrade --name=%s --namespace=%s --manifest=%s --hash=%s --mode=%s"
+	// UpgradeWorkerBinary is the node-servant binary inside the worker image.
+	UpgradeWorkerBinary = "/usr/local/bin/node-servant"
+	// UpgradeWorkerSubCommand is the node-servant sub command run by the worker pod.
+	UpgradeWorkerSubCommand = "static-pod-upgrade"
 )
 
 // upgradeWorker is the pod template used for static pod upgrade
@@ -86,7 +89,7 @@ var (
 			RestartPolicy: corev1.RestartPolicyNever,
 			Containers: []corev1.Container{{
 				Name:    UpgradeWorkerContainerName,
-				Command: []string{"/bin/sh", "-c"},
+				Command: []string{UpgradeWorkerBinary},
 				VolumeMounts: []corev1.VolumeMount{
 					{
 						Name:      hostPathVolumeName,
@@ -497,6 +500,19 @@ func (r *ReconcileYurtStaticSet) removeUnusedPods(pods []*corev1.Pod) error {
 	return nil
 }
 
+// upgradeWorkerArgs returns the node-servant arguments of the static pod upgrade
+// worker, one flag per argv element.
+func upgradeWorkerArgs(name, namespace, manifest, hash, mode string) []string {
+	return []string{
+		UpgradeWorkerSubCommand,
+		"--name=" + name,
+		"--namespace=" + namespace,
+		"--manifest=" + manifest,
+		"--hash=" + hash,
+		"--mode=" + mode,
+	}
+}
+
 // createUpgradeWorker creates static pod upgrade worker to the given nodes
 func createUpgradeWorker(c client.Client, instance *appsv1alpha1.YurtStaticSet, nodes []string, hash, mode, img string) error {
 	for _, node := range nodes {
@@ -515,8 +531,8 @@ func createUpgradeWorker(c client.Client, instance *appsv1alpha1.YurtStaticSet, 
 				},
 			},
 		})
-		pod.Spec.Containers[0].Args = []string{fmt.Sprintf(ArgTmpl, util.Hyphen(instance.Name, node), instance.Namespace,
-			instance.Spec.StaticPodManifest, hash, mode)}
+		pod.Spec.Containers[0].Args = upgradeWorkerArgs(util.Hyphen(instance.Name, node), instance.Namespace,
+			instance.Spec.StaticPodManifest, hash, mode)
 		pod.Spec.Containers[0].Image = img
 		if err := controllerutil.SetControllerReference(instance, pod, c.Scheme()); err != nil {
 			return err
