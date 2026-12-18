@@ -18,6 +18,7 @@ package yurtstaticset
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -216,5 +217,59 @@ func TestReconcileYurtStaticSetDeleteConfigMap(t *testing.T) {
 				t.Errorf("deleteConfigMap() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestCreateUpgradeWorkerStaticPodManifestIsNotShellInterpreted(t *testing.T) {
+	const payload = "nginx; touch /tmp/pwned"
+
+	instance := &appsv1alpha1.YurtStaticSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      TestStaticPodName,
+			Namespace: metav1.NamespaceDefault,
+		},
+		Spec: appsv1alpha1.YurtStaticSetSpec{
+			StaticPodManifest: payload,
+			Template:          corev1.PodTemplateSpec{},
+		},
+	}
+
+	scheme := runtime.NewScheme()
+	if err := appsv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal("Fail to add yurt custom resource")
+	}
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal("Fail to add kubernetes clint-go custom resource")
+	}
+	c := fakeclient.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(instance).Build()
+
+	node := TestNodes[0]
+	hash := "hash"
+	if err := createUpgradeWorker(c, instance, []string{node}, hash,
+		string(appsv1alpha1.AdvancedRollingUpdateUpgradeStrategyType), "openyurt/node-servant:latest"); err != nil {
+		t.Fatalf("createUpgradeWorker() error = %v", err)
+	}
+
+	worker := &corev1.Pod{}
+	name := UpgradeWorkerPodPrefix + instance.Name + "-" + util.Hyphen(node, hash)
+	if err := c.Get(context.TODO(), types.NamespacedName{Namespace: metav1.NamespaceDefault, Name: name}, worker); err != nil {
+		t.Fatalf("get upgrade worker pod error = %v", err)
+	}
+
+	container := worker.Spec.Containers[0]
+	if !reflect.DeepEqual(container.Command, []string{UpgradeWorkerBinary}) {
+		t.Fatalf("upgrade worker command = %v, want %v", container.Command, []string{UpgradeWorkerBinary})
+	}
+
+	wantArgs := []string{
+		UpgradeWorkerSubCommand,
+		"--name=" + util.Hyphen(instance.Name, node),
+		"--namespace=" + metav1.NamespaceDefault,
+		"--manifest=" + payload,
+		"--hash=" + hash,
+		"--mode=" + string(appsv1alpha1.AdvancedRollingUpdateUpgradeStrategyType),
+	}
+	if !reflect.DeepEqual(container.Args, wantArgs) {
+		t.Fatalf("upgrade worker args = %v, want %v", container.Args, wantArgs)
 	}
 }
