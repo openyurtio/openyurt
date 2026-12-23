@@ -29,7 +29,7 @@ func IsNil(i any) bool {
 	}
 
 	switch reflect.TypeOf(i).Kind() {
-	case reflect.Ptr, reflect.Slice, reflect.Array, reflect.Chan, reflect.Map:
+	case reflect.Ptr, reflect.Slice, reflect.Func, reflect.Chan, reflect.Map:
 		return reflect.ValueOf(i).IsNil()
 	}
 	return false
