@@ -43,6 +43,22 @@ func TestIsNil(t *testing.T) {
 			inputInterface: realErr,
 			result:         false,
 		},
+		"zero-length array": {
+			inputInterface: [0]int{},
+			result:         false,
+		},
+		"array of nil pointers": {
+			inputInterface: [1]*int{},
+			result:         false,
+		},
+		"nil function": {
+			inputInterface: (func())(nil),
+			result:         true,
+		},
+		"non-nil function": {
+			inputInterface: func() {},
+			result:         false,
+		},
 		"input struct": {
 			inputInterface: struct{}{},
 			result:         false,
