@@ -176,13 +176,29 @@ func Test_Untar(t *testing.T) {
 		assert.True(t, os.IsNotExist(err), "Malicious file should not be created")
 	})
 
-	// 3. Test when the tar file does not exist
+	// 3. Test that a sibling directory sharing the destination's path prefix is refused
+	t.Run("should prevent escaping into a sibling directory", func(t *testing.T) {
+		destDir := t.TempDir()
+		escaped := filepath.Join(filepath.Dir(destDir), filepath.Base(destDir)+"-escape")
+		files := map[string]string{
+			"../" + filepath.Base(escaped) + "/evil.txt": "you are hacked",
+		}
+		tarPath := createTestTarGz(t, files)
+
+		err := Untar(tarPath, destDir)
+		assert.ErrorContains(t, err, "illegal file path", "Untar should fail on path traversal")
+
+		_, err = os.Stat(filepath.Join(escaped, "evil.txt"))
+		assert.True(t, os.IsNotExist(err), "Malicious file should not be created")
+	})
+
+	// 4. Test when the tar file does not exist
 	t.Run("tar file does not exist", func(t *testing.T) {
 		err := Untar("/path/to/nonexistent/file.tar.gz", t.TempDir())
 		assert.Error(t, err, "Untar should fail if source file does not exist")
 	})
 
-	// 4. Test invalid tar file format
+	// 5. Test invalid tar file format
 	t.Run("invalid tar file format", func(t *testing.T) {
 		// Create a plain text file, not a tar.gz
 		invalidFile := filepath.Join(t.TempDir(), "invalid.txt")
