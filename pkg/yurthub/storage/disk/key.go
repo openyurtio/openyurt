@@ -74,10 +74,14 @@ func (ds *diskStorage) KeyFunc(info storage.KeyBuildInfo) (storage.Key, error) {
 		path = filepath.Join(info.Component, resource, info.Namespace, info.Name)
 	}
 
-	return storageKey{
+	key := storageKey{
 		path:    path,
 		rootKey: isRoot,
-	}, nil
+	}
+	if err := key.Validate(); err != nil {
+		return nil, err
+	}
+	return key, nil
 }
 
 func ExtractKeyBuildInfo(key storage.Key) (*storage.KeyBuildInfo, error) {
@@ -154,7 +158,7 @@ func (k storageKey) Validate() error {
 		return fmt.Errorf("invalid disk key %s: empty component", k.path)
 	}
 
-	gvrElems := strings.Split(elems[1], ".")
+	gvrElems := strings.SplitN(elems[1], ".", 3)
 	if len(gvrElems) != 1 && len(gvrElems) != 3 {
 		return fmt.Errorf("invalid disk key %s: invalid resource/version/group format %q", k.path, elems[1])
 	}

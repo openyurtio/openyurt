@@ -125,7 +125,7 @@ func TestValidateKV(t *testing.T) {
 			expectedErr:  storage.ErrKeyIsEmpty,
 		},
 		"unrecognized key type": {
-			key:          mockPlainKey{
+			key: mockPlainKey{
 				path: "kubelet/pods.v1.core/default/foo",
 			},
 			content:      []byte("data"),

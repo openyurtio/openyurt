@@ -313,9 +313,9 @@ func TestStorageKey_Validate(t *testing.T) {
 			wantErr: true,
 		},
 		{
-    		name:    "empty component",
-    		key:     storageKey{path: "//pods.v1.core/default/nginx", rootKey: false},
-    		wantErr: true,
+			name:    "empty component",
+			key:     storageKey{path: "//pods.v1.core/default/nginx", rootKey: false},
+			wantErr: true,
 		},
 	}
 
