@@ -37,6 +37,39 @@ func (k storageKey) isRootKey() bool {
 	return k.rootKey
 }
 
+func validateKeyBuildInfo(info storage.KeyBuildInfo, enhancementMode bool) error {
+	if info.Component == "" {
+		return storage.ErrEmptyComponent
+	}
+	if info.Resources == "" {
+		return storage.ErrEmptyResource
+	}
+	if strings.Contains(info.Resources, "/") {
+		return fmt.Errorf("invalid resource %q: must not contain '/'", info.Resources)
+	}
+	if enhancementMode {
+		if strings.Contains(info.Resources, ".") {
+			return fmt.Errorf("invalid resource %q: must not contain '.' in enhancement mode", info.Resources)
+		}
+		if info.Version == "" && (info.Name != "" || info.Namespace != "") {
+			return fmt.Errorf("invalid version: must not be empty in enhancement mode")
+		}
+		if strings.Contains(info.Version, ".") || strings.Contains(info.Version, "/") {
+			return fmt.Errorf("invalid version %q: must not contain '.' or '/'", info.Version)
+		}
+	}
+	if strings.Contains(info.Group, "/") {
+		return fmt.Errorf("invalid group %q: must not contain '/'", info.Group)
+	}
+	if strings.Contains(info.Namespace, "/") {
+		return fmt.Errorf("invalid namespace %q: must not contain '/'", info.Namespace)
+	}
+	if strings.Contains(info.Name, "/") {
+		return fmt.Errorf("invalid name %q: must not contain '/'", info.Name)
+	}
+	return nil
+}
+
 // Key for disk storage is
 // /<Component>/<Resource.Version.Group>/<Namespace>/<Name>, or
 // /<Component>/<Resource.Version.Group>/<Name>, if there's no namespace provided in info.
@@ -45,42 +78,14 @@ func (k storageKey) isRootKey() bool {
 // If diskStorage does not run in enhancement mode, it will use the prefix of key as:
 // /<Component>/<Resource>/
 func (ds *diskStorage) KeyFunc(info storage.KeyBuildInfo) (storage.Key, error) {
-	isRoot := false
-	if info.Component == "" {
-		return nil, storage.ErrEmptyComponent
-	}
-	if info.Resources == "" {
-		return nil, storage.ErrEmptyResource
-	}
-	if strings.Contains(info.Resources, "/") {
-		return nil, fmt.Errorf("invalid resource %q: must not contain '/'", info.Resources)
-	}
-	if ds.enhancementMode {
-		if strings.Contains(info.Resources, ".") {
-			return nil, fmt.Errorf("invalid resource %q: must not contain '.' in enhancement mode", info.Resources)
-		}
-		if info.Version == "" && (info.Name != "" || info.Namespace != "") {
-			return nil, fmt.Errorf("invalid version: must not be empty in enhancement mode")
-		}
-		if strings.Contains(info.Version, ".") || strings.Contains(info.Version, "/") {
-			return nil, fmt.Errorf("invalid version %q: must not contain '.' or '/'", info.Version)
-		}
-	}
-	if strings.Contains(info.Group, "/") {
-		return nil, fmt.Errorf("invalid group %q: must not contain '/'", info.Group)
-	}
-	if strings.Contains(info.Namespace, "/") {
-		return nil, fmt.Errorf("invalid namespace %q: must not contain '/'", info.Namespace)
-	}
-	if strings.Contains(info.Name, "/") {
-		return nil, fmt.Errorf("invalid name %q: must not contain '/'", info.Name)
-	}
-	if info.Name == "" {
-		isRoot = true
+	if err := validateKeyBuildInfo(info, ds.enhancementMode); err != nil {
+		return nil, err
 	}
 
+	isRoot := info.Name == ""
+
 	group := info.Group
-	if info.Group == "" {
+	if group == "" {
 		group = "core"
 	}
 
@@ -102,7 +107,6 @@ func (ds *diskStorage) KeyFunc(info storage.KeyBuildInfo) (storage.Key, error) {
 		rootKey: isRoot,
 	}, nil
 }
-
 func ExtractKeyBuildInfo(key storage.Key) (*storage.KeyBuildInfo, error) {
 	storageKey, ok := key.(storageKey)
 	if !ok {
