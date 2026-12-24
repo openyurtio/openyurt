@@ -126,10 +126,17 @@ func (hc *cloudAPIServerHealthChecker) run(stopCh <-chan struct{}) {
 			klog.Infof("exit normally in health check loop.")
 			return
 		case <-intervalTicker.C:
+			// Guard: Skip health check if no remote servers configured
+			if len(hc.remoteServers) == 0 {
+				continue
+			}
 			// Ensure that the node heartbeat can be reported when there is a healthy remote server.
 			// Try to detect all remote server in a loop, if there is a remote server can update nodeLease, exit the loop.
 			for i := 0; i < len(hc.remoteServers); i++ {
 				p := hc.getProber()
+				if p == nil {
+					continue
+				}
 				if p.Probe(ProbePhaseNormal) {
 					break
 				}
@@ -182,7 +189,20 @@ func (hc *cloudAPIServerHealthChecker) getLastNodeLease() *coordinationv1.Lease 
 }
 
 func (hc *cloudAPIServerHealthChecker) getProber() healthchecker.BackendProber {
-	prober := hc.probers[hc.remoteServers[hc.remoteServerIndex].String()]
+	// Guard 1: No remote servers configured
+	if len(hc.remoteServers) == 0 {
+		return nil
+	}
+
+	serverKey := hc.remoteServers[hc.remoteServerIndex].String()
+
+	// Guard 2: Prober not available for this server (e.g., clientset creation failed)
+	prober, ok := hc.probers[serverKey]
+	if !ok {
+		hc.remoteServerIndex = (hc.remoteServerIndex + 1) % len(hc.remoteServers)
+		return nil
+	}
+
 	hc.remoteServerIndex = (hc.remoteServerIndex + 1) % len(hc.remoteServers)
 	return prober
 }
