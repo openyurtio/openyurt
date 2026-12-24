@@ -48,16 +48,28 @@ func validateKeyBuildInfo(info storage.KeyBuildInfo, enhancementMode bool) error
 		return fmt.Errorf("invalid resource %q: must not contain '/'", info.Resources)
 	}
 	if enhancementMode {
-		if strings.Contains(info.Resources, ".") {
-			return fmt.Errorf("invalid resource %q: must not contain '.' in enhancement mode", info.Resources)
-		}
-		if info.Version == "" && (info.Name != "" || info.Namespace != "") {
-			return fmt.Errorf("invalid version: must not be empty in enhancement mode")
-		}
-		if strings.Contains(info.Version, ".") || strings.Contains(info.Version, "/") {
-			return fmt.Errorf("invalid version %q: must not contain '.' or '/'", info.Version)
+		if err := validateEnhancementFields(info); err != nil {
+			return err
 		}
 	}
+	if err := validateSlashFields(info); err != nil {
+		return err
+	}
+	return nil
+}
+func validateEnhancementFields(info storage.KeyBuildInfo) error {
+	if strings.Contains(info.Resources, ".") {
+		return fmt.Errorf("invalid resource %q: must not contain '.' in enhancement mode", info.Resources)
+	}
+	if info.Version == "" && (info.Name != "" || info.Namespace != "") {
+		return fmt.Errorf("invalid version: must not be empty in enhancement mode")
+	}
+	if strings.Contains(info.Version, ".") || strings.Contains(info.Version, "/") {
+		return fmt.Errorf("invalid version %q: must not contain '.' or '/'", info.Version)
+	}
+	return nil
+}
+func validateSlashFields(info storage.KeyBuildInfo) error {
 	if strings.Contains(info.Group, "/") {
 		return fmt.Errorf("invalid group %q: must not contain '/'", info.Group)
 	}
