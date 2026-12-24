@@ -86,8 +86,10 @@ type operation struct {
 func (ek *errorKeys) put(key string, val string) {
 	ek.Lock()
 	defer ek.Unlock()
+	if _, exists := ek.keys[key]; !exists {
+		metrics.Metrics.IncErrorKeysCount()
+	}
 	ek.keys[key] = val
-	metrics.Metrics.IncErrorKeysCount()
 	ek.queue.AddRateLimited(operation{Operator: PUT, Key: key, Val: val})
 }
 
