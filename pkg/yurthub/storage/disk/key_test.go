@@ -181,6 +181,58 @@ type unknownKey struct{}
 
 func (k unknownKey) Key() string { return "" }
 
+func TestKeyFunc_InvalidFields(t *testing.T) {
+	disk, err := NewDiskStorage(keyFuncTestDir)
+	if err != nil {
+		t.Fatalf("failed to create disk store, %v", err)
+	}
+	defer os.RemoveAll(keyFuncTestDir)
+
+	cases := map[string]storage.KeyBuildInfo{
+		"name containing slash": {
+			Component: "kubelet",
+			Resources: "pods",
+			Group:     "",
+			Version:   "v1",
+			Namespace: "default",
+			Name:      "foo/bar",
+		},
+		"empty version in enhancement mode": {
+			Component: "kubelet",
+			Resources: "pods",
+			Group:     "",
+			Version:   "",
+			Namespace: "default",
+			Name:      "foo",
+		},
+		"version containing dot": {
+			Component: "kubelet",
+			Resources: "pods",
+			Group:     "",
+			Version:   "v1.0",
+			Namespace: "default",
+			Name:      "foo",
+		},
+		"namespace containing slash": {
+			Component: "kubelet",
+			Resources: "pods",
+			Group:     "",
+			Version:   "v1",
+			Namespace: "a/b",
+			Name:      "foo",
+		},
+	}
+
+	for name, info := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := disk.KeyFunc(info)
+			if err == nil {
+				t.Errorf("expected error for %s, got nil", name)
+			}
+		})
+	}
+}
+
 func TestExtractKeyBuildInfo(t *testing.T) {
 	cases := []struct {
 		description string
@@ -271,62 +323,6 @@ func TestExtractKeyBuildInfo(t *testing.T) {
 
 			if !reflect.DeepEqual(*got, c.expect) {
 				t.Errorf("unexpected info, expect %v, got %v", c.expect, *got)
-			}
-		})
-	}
-}
-
-func TestStorageKey_Validate(t *testing.T) {
-	cases := []struct {
-		name    string
-		key     storageKey
-		wantErr bool
-	}{
-		{
-			name:    "valid full key",
-			key:     storageKey{path: "kubelet/pods.v1.core/default/nginx", rootKey: false},
-			wantErr: false,
-		},
-		{
-			name:    "valid non-enhancement mode key (no version/group)",
-			key:     storageKey{path: "kubelet/pods/default/nginx", rootKey: false},
-			wantErr: false,
-		},
-		{
-			name:    "valid root key with only component+resource",
-			key:     storageKey{path: "kubelet/pods.v1.core", rootKey: true},
-			wantErr: false,
-		},
-		{
-			name:    "empty path",
-			key:     storageKey{path: "", rootKey: false},
-			wantErr: true,
-		},
-		{
-			name:    "non-root key missing name segment",
-			key:     storageKey{path: "kubelet/pods.v1.core", rootKey: false},
-			wantErr: true,
-		},
-		{
-			name:    "malformed gvr (2 dots-worth of parts, not 1 or 3)",
-			key:     storageKey{path: "kubelet/pods.v1/default/nginx", rootKey: false},
-			wantErr: true,
-		},
-		{
-			name:    "empty component",
-			key:     storageKey{path: "//pods.v1.core/default/nginx", rootKey: false},
-			wantErr: true,
-		},
-	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			err := c.key.Validate()
-			if c.wantErr && err == nil {
-				t.Errorf("expected error, got nil")
-			}
-			if !c.wantErr && err != nil {
-				t.Errorf("expected no error, got %v", err)
 			}
 		})
 	}

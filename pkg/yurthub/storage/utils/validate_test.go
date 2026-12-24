@@ -23,21 +23,13 @@ import (
 	"github.com/openyurtio/openyurt/pkg/yurthub/storage"
 )
 
-// mockValidKey implements storage.Key + storage.KeyFormatValidator.
+// mockValidKey implements storage.Key.
 type mockValidKey struct {
-	path      string
-	shouldErr bool
+	path string
 }
 
 func (k mockValidKey) Key() string {
 	return k.path
-}
-
-func (k mockValidKey) Validate() error {
-	if k.shouldErr {
-		return errors.New("bad format")
-	}
-	return nil
 }
 
 // mockPlainKey implements ONLY storage.Key (no Validate).
@@ -77,21 +69,11 @@ func TestValidateKey(t *testing.T) {
 
 	t.Run("valid key with good format passes", func(t *testing.T) {
 		err := ValidateKey(
-			mockValidKey{path: "x", shouldErr: false},
+			mockValidKey{path: "x"},
 			validType,
 		)
 		if err != nil {
 			t.Errorf("expected nil, got %v", err)
-		}
-	})
-
-	t.Run("valid type but bad internal format is rejected", func(t *testing.T) {
-		err := ValidateKey(
-			mockValidKey{path: "x", shouldErr: true},
-			validType,
-		)
-		if err == nil {
-			t.Errorf("expected format validation error, got nil")
 		}
 	})
 
@@ -132,15 +114,6 @@ func TestValidateKV(t *testing.T) {
 			validKeyType: validKeyType,
 			expectedErr:  storage.ErrUnrecognizedKey,
 		},
-		"invalid key format": {
-			key: mockValidKey{
-				path:      "kubelet/pods.v1.core/default/foo",
-				shouldErr: true,
-			},
-			content:      []byte("data"),
-			validKeyType: validKeyType,
-			expectedErr:  errors.New("bad format"),
-		},
 		"empty content": {
 			key: mockValidKey{
 				path: "kubelet/pods.v1.core/default/foo",
@@ -177,17 +150,6 @@ func TestValidateKV(t *testing.T) {
 						"ValidateKV() error = nil, want %v",
 						tc.expectedErr,
 					)
-					return
-				}
-
-				if tc.expectedErr.Error() == "bad format" {
-					if err.Error() != tc.expectedErr.Error() {
-						t.Errorf(
-							"ValidateKV() error = %v, want %v",
-							err,
-							tc.expectedErr,
-						)
-					}
 					return
 				}
 

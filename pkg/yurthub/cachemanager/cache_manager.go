@@ -525,7 +525,7 @@ func (cm *cacheManager) saveListObject(ctx context.Context, info *apirequest.Req
 		if ns == "" {
 			ns = info.Namespace
 		}
-		key, _ := cm.storage.KeyFunc(storage.KeyBuildInfo{
+		key, err := cm.storage.KeyFunc(storage.KeyBuildInfo{
 			Component: comp,
 			Namespace: ns,
 			Name:      name,
@@ -533,6 +533,9 @@ func (cm *cacheManager) saveListObject(ctx context.Context, info *apirequest.Req
 			Group:     info.APIGroup,
 			Version:   info.APIVersion,
 		})
+		if err != nil {
+			return err
+		}
 		return cm.storeObjectWithKey(key, items[0])
 	} else {
 		// list all objects or with fieldselector/labelselector
@@ -545,7 +548,7 @@ func (cm *cacheManager) saveListObject(ctx context.Context, info *apirequest.Req
 			if ns == "" {
 				ns = info.Namespace
 			}
-			key, _ := cm.storage.KeyFunc(storage.KeyBuildInfo{
+			key, err := cm.storage.KeyFunc(storage.KeyBuildInfo{
 				Component: comp,
 				Namespace: ns,
 				Name:      name,
@@ -553,6 +556,10 @@ func (cm *cacheManager) saveListObject(ctx context.Context, info *apirequest.Req
 				Group:     info.APIGroup,
 				Version:   info.APIVersion,
 			})
+			if err != nil {
+				klog.Errorf("could not build storage key for %s/%s: %v", ns, name, err)
+				continue
+			}
 			objs[key] = items[i]
 		}
 		// if no objects in cloud cluster(objs is empty), it will clean the old files in the path of rootkey

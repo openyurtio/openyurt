@@ -52,6 +52,29 @@ func (ds *diskStorage) KeyFunc(info storage.KeyBuildInfo) (storage.Key, error) {
 	if info.Resources == "" {
 		return nil, storage.ErrEmptyResource
 	}
+	if strings.Contains(info.Resources, "/") {
+		return nil, fmt.Errorf("invalid resource %q: must not contain '/'", info.Resources)
+	}
+	if ds.enhancementMode {
+		if strings.Contains(info.Resources, ".") {
+			return nil, fmt.Errorf("invalid resource %q: must not contain '.' in enhancement mode", info.Resources)
+		}
+		if info.Version == "" && (info.Name != "" || info.Namespace != "") {
+			return nil, fmt.Errorf("invalid version: must not be empty in enhancement mode")
+		}
+		if strings.Contains(info.Version, ".") || strings.Contains(info.Version, "/") {
+			return nil, fmt.Errorf("invalid version %q: must not contain '.' or '/'", info.Version)
+		}
+	}
+	if strings.Contains(info.Group, "/") {
+		return nil, fmt.Errorf("invalid group %q: must not contain '/'", info.Group)
+	}
+	if strings.Contains(info.Namespace, "/") {
+		return nil, fmt.Errorf("invalid namespace %q: must not contain '/'", info.Namespace)
+	}
+	if strings.Contains(info.Name, "/") {
+		return nil, fmt.Errorf("invalid name %q: must not contain '/'", info.Name)
+	}
 	if info.Name == "" {
 		isRoot = true
 	}
@@ -74,14 +97,10 @@ func (ds *diskStorage) KeyFunc(info storage.KeyBuildInfo) (storage.Key, error) {
 		path = filepath.Join(info.Component, resource, info.Namespace, info.Name)
 	}
 
-	key := storageKey{
+	return storageKey{
 		path:    path,
 		rootKey: isRoot,
-	}
-	if err := key.Validate(); err != nil {
-		return nil, err
-	}
-	return key, nil
+	}, nil
 }
 
 func ExtractKeyBuildInfo(key storage.Key) (*storage.KeyBuildInfo, error) {
@@ -136,35 +155,4 @@ func ExtractKeyBuildInfo(key storage.Key) (*storage.KeyBuildInfo, error) {
 	}
 
 	return buildInfo, nil
-}
-
-func (k storageKey) Validate() error {
-	if k.path == "" {
-		return storage.ErrKeyIsEmpty
-	}
-
-	path := strings.TrimPrefix(k.path, "/")
-	elems := strings.SplitN(path, "/", 3)
-
-	// A non-root key must always have at least
-	// <Component>/<Resource.Version.Group>/<Namespace or Name>
-	if !k.rootKey && len(elems) < 3 {
-		return fmt.Errorf("invalid disk key %s: expect at least component/resource/name, got %d segments", k.path, len(elems))
-	}
-	if len(elems) < 2 {
-		return fmt.Errorf("invalid disk key %s: missing component or resource segment", k.path)
-	}
-	if elems[0] == "" {
-		return fmt.Errorf("invalid disk key %s: empty component", k.path)
-	}
-
-	gvrElems := strings.SplitN(elems[1], ".", 3)
-	if len(gvrElems) != 1 && len(gvrElems) != 3 {
-		return fmt.Errorf("invalid disk key %s: invalid resource/version/group format %q", k.path, elems[1])
-	}
-	if gvrElems[0] == "" {
-		return fmt.Errorf("invalid disk key %s: empty resource", k.path)
-	}
-
-	return nil
 }
