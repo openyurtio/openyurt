@@ -254,14 +254,14 @@ func (fs *FileSystemOperator) Rename(oldPath string, newPath string) error {
 		return ErrNotExists
 	}
 
+	if filepath.Dir(oldPath) != filepath.Dir(newPath) {
+		return ErrInvalidPath
+	}
+
 	if ok, err := IsDir(newPath); ok && err == nil {
 		if err := fs.DeleteDir(newPath); err != nil {
 			return err
 		}
-	}
-
-	if filepath.Dir(oldPath) != filepath.Dir(newPath) {
-		return ErrInvalidPath
 	}
 
 	return os.Rename(oldPath, newPath)
