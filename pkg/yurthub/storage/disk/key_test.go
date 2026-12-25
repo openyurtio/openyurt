@@ -181,6 +181,58 @@ type unknownKey struct{}
 
 func (k unknownKey) Key() string { return "" }
 
+func TestKeyFunc_InvalidFields(t *testing.T) {
+	disk, err := NewDiskStorage(keyFuncTestDir)
+	if err != nil {
+		t.Fatalf("failed to create disk store, %v", err)
+	}
+	defer os.RemoveAll(keyFuncTestDir)
+
+	cases := map[string]storage.KeyBuildInfo{
+		"name containing slash": {
+			Component: "kubelet",
+			Resources: "pods",
+			Group:     "",
+			Version:   "v1",
+			Namespace: "default",
+			Name:      "foo/bar",
+		},
+		"empty version in enhancement mode": {
+			Component: "kubelet",
+			Resources: "pods",
+			Group:     "",
+			Version:   "",
+			Namespace: "default",
+			Name:      "foo",
+		},
+		"version containing dot": {
+			Component: "kubelet",
+			Resources: "pods",
+			Group:     "",
+			Version:   "v1.0",
+			Namespace: "default",
+			Name:      "foo",
+		},
+		"namespace containing slash": {
+			Component: "kubelet",
+			Resources: "pods",
+			Group:     "",
+			Version:   "v1",
+			Namespace: "a/b",
+			Name:      "foo",
+		},
+	}
+
+	for name, info := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := disk.KeyFunc(info)
+			if err == nil {
+				t.Errorf("expected error for %s, got nil", name)
+			}
+		})
+	}
+}
+
 func TestExtractKeyBuildInfo(t *testing.T) {
 	cases := []struct {
 		description string
