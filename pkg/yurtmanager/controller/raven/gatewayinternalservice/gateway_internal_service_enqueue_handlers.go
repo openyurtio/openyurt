@@ -117,25 +117,23 @@ func (h *EnqueueRequestForConfigEvent) Update(ctx context.Context, e event.Updat
 		klog.Error(Format("could not assert runtime Object %s/%s to v1.Configmap", e.ObjectOld.GetNamespace(), e.ObjectOld.GetName()))
 		return
 	}
-	_, newInsecurePort, newErr := net.SplitHostPort(newCm.Data[util.ProxyServerInsecurePortKey])
-	_, oldInsecurePort, oldErr := net.SplitHostPort(oldCm.Data[util.ProxyServerInsecurePortKey])
-	if newErr == nil && oldErr == nil {
-		if newInsecurePort != oldInsecurePort {
-			klog.V(4).Info(Format("enqueue service %s/%s due to config %s/%s update event",
-				util.WorkingNamespace, util.GatewayProxyInternalService, util.WorkingNamespace, util.RavenAgentConfig))
-			util.AddGatewayProxyInternalService(q)
-			return
-		}
+	// The port is empty if the address is missing or invalid. The reconciler uses
+	// the default port then, so a change from or to an empty port matters too.
+	_, newInsecurePort, _ := net.SplitHostPort(newCm.Data[util.ProxyServerInsecurePortKey])
+	_, oldInsecurePort, _ := net.SplitHostPort(oldCm.Data[util.ProxyServerInsecurePortKey])
+	if newInsecurePort != oldInsecurePort {
+		klog.V(4).Info(Format("enqueue service %s/%s due to config %s/%s update event",
+			util.WorkingNamespace, util.GatewayProxyInternalService, util.WorkingNamespace, util.RavenAgentConfig))
+		util.AddGatewayProxyInternalService(q)
+		return
 	}
-	_, newSecurePort, newErr := net.SplitHostPort(newCm.Data[util.ProxyServerSecurePortKey])
-	_, oldSecurePort, oldErr := net.SplitHostPort(oldCm.Data[util.ProxyServerSecurePortKey])
-	if newErr == nil && oldErr == nil {
-		if newSecurePort != oldSecurePort {
-			klog.V(4).Info(Format("enqueue service %s/%s due to config %s/%s update event",
-				util.WorkingNamespace, util.GatewayProxyInternalService, util.WorkingNamespace, util.RavenAgentConfig))
-			util.AddGatewayProxyInternalService(q)
-			return
-		}
+	_, newSecurePort, _ := net.SplitHostPort(newCm.Data[util.ProxyServerSecurePortKey])
+	_, oldSecurePort, _ := net.SplitHostPort(oldCm.Data[util.ProxyServerSecurePortKey])
+	if newSecurePort != oldSecurePort {
+		klog.V(4).Info(Format("enqueue service %s/%s due to config %s/%s update event",
+			util.WorkingNamespace, util.GatewayProxyInternalService, util.WorkingNamespace, util.RavenAgentConfig))
+		util.AddGatewayProxyInternalService(q)
+		return
 	}
 }
 

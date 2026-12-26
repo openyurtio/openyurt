@@ -125,15 +125,17 @@ func (h *EnqueueRequestForConfigEvent) Update(ctx context.Context, e event.Updat
 		klog.Error(Format("could not assert runtime Object %s/%s to v1.Configmap,", e.ObjectOld.GetNamespace(), e.ObjectOld.GetName()))
 		return
 	}
-	_, newProxyPort, newErr := net.SplitHostPort(newCm.Data[util.ProxyServerExposedPortKey])
-	_, oldProxyPort, oldErr := net.SplitHostPort(oldCm.Data[util.ProxyServerExposedPortKey])
-	if newErr == nil && oldErr == nil && newProxyPort != oldProxyPort {
+	// The port is empty if the address is missing or invalid. The reconciler uses
+	// the default port then, so a change from or to an empty port matters too.
+	_, newProxyPort, _ := net.SplitHostPort(newCm.Data[util.ProxyServerExposedPortKey])
+	_, oldProxyPort, _ := net.SplitHostPort(oldCm.Data[util.ProxyServerExposedPortKey])
+	if newProxyPort != oldProxyPort {
 		addExposedGateway(h.client, q)
 		return
 	}
-	_, newTunnelPort, newErr := net.SplitHostPort(newCm.Data[util.VPNServerExposedPortKey])
-	_, oldTunnelPort, oldErr := net.SplitHostPort(oldCm.Data[util.VPNServerExposedPortKey])
-	if newErr == nil && oldErr == nil && newTunnelPort != oldTunnelPort {
+	_, newTunnelPort, _ := net.SplitHostPort(newCm.Data[util.VPNServerExposedPortKey])
+	_, oldTunnelPort, _ := net.SplitHostPort(oldCm.Data[util.VPNServerExposedPortKey])
+	if newTunnelPort != oldTunnelPort {
 		addExposedGateway(h.client, q)
 		return
 	}

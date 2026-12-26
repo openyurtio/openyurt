@@ -223,6 +223,36 @@ func TestEnqueueRequestForConfigEvent(t *testing.T) {
 				}, queue)
 			},
 		},
+		{
+			name:        "should get work queue len is 1 when Update ConfigMap adds Proxy port",
+			expectedLen: 1,
+			eventHandler: func() {
+				h.Update(context.Background(), event.UpdateEvent{
+					ObjectOld: &corev1.ConfigMap{},
+					ObjectNew: mockConfigMap(util.ProxyServerExposedPortKey, "127.0.0.3:90"),
+				}, queue)
+			},
+		},
+		{
+			name:        "should get work queue len is 1 when Update ConfigMap removes VPN port",
+			expectedLen: 1,
+			eventHandler: func() {
+				h.Update(context.Background(), event.UpdateEvent{
+					ObjectOld: mockConfigMap(util.VPNServerExposedPortKey, "127.0.0.4:90"),
+					ObjectNew: &corev1.ConfigMap{},
+				}, queue)
+			},
+		},
+		{
+			name:        "should get work queue len is 0 when Update ConfigMap does not change ports",
+			expectedLen: 0,
+			eventHandler: func() {
+				h.Update(context.Background(), event.UpdateEvent{
+					ObjectOld: mockConfigMap(util.ProxyServerExposedPortKey, "127.0.0.3:90"),
+					ObjectNew: mockConfigMap(util.ProxyServerExposedPortKey, "127.0.0.3:90"),
+				}, queue)
+			},
+		},
 	}
 
 	for _, tt := range tests {
