@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"sync"
 	"testing"
 
 	certificatesv1 "k8s.io/api/certificates/v1"
@@ -97,4 +98,33 @@ func TestNew(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewTemplateFuncConcurrent(t *testing.T) {
+	cfg := &CertManagerConfig{
+		ComponentName: "test",
+		CommonName:    "test",
+		IPGetter: func() ([]net.IP, error) {
+			return []net.IP{net.ParseIP("10.0.0.1")}, nil
+		},
+		DNSGetter: func() ([]string, error) {
+			return []string{"example.com"}, nil
+		},
+	}
+	getTemplate := newTemplateFunc(cfg)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				if getTemplate() == nil {
+					t.Error("expected a certificate request template")
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

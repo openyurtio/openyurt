@@ -22,6 +22,7 @@ import (
 	"crypto/x509/pkix"
 	"fmt"
 	"net"
+	"sync"
 
 	certificatesv1 "k8s.io/api/certificates/v1"
 	"k8s.io/client-go/kubernetes"
@@ -108,8 +109,36 @@ func (f *factory) New(cfg *CertManagerConfig) (certificate.Manager, error) {
 		}
 	}
 
+	getTemplate := newTemplateFunc(cfg)
+
+	usages := []certificatesv1.KeyUsage{
+		certificatesv1.UsageKeyEncipherment,
+		certificatesv1.UsageDigitalSignature,
+	}
+	if cfg.ForServerUsage {
+		usages = append(usages, certificatesv1.UsageServerAuth)
+	} else {
+		usages = append(usages, certificatesv1.UsageClientAuth)
+	}
+
+	return certificate.NewManager(&certificate.Config{
+		ClientsetFn:      f.clientsetFn,
+		SignerName:       cfg.SignerName,
+		GetTemplate:      getTemplate,
+		Usages:           usages,
+		CertificateStore: f.fileStore,
+	})
+}
+
+// newTemplateFunc returns the GetTemplate callback for the certificate manager.
+// client-go calls it from several goroutines (rotation and CSR generation), so
+// the ips and dnsNames it refreshes are guarded by a mutex.
+func newTemplateFunc(cfg *CertManagerConfig) func() *x509.CertificateRequest {
 	ips, dnsNames := cfg.IPs, cfg.DNSNames
-	getTemplate := func() *x509.CertificateRequest {
+	var mu sync.Mutex
+	return func() *x509.CertificateRequest {
+		mu.Lock()
+		defer mu.Unlock()
 		if cfg.IPGetter != nil {
 			newIPs, err := cfg.IPGetter()
 			if err == nil && len(newIPs) != 0 {
@@ -141,22 +170,4 @@ func (f *factory) New(cfg *CertManagerConfig) (certificate.Manager, error) {
 			IPAddresses: ips,
 		}
 	}
-
-	usages := []certificatesv1.KeyUsage{
-		certificatesv1.UsageKeyEncipherment,
-		certificatesv1.UsageDigitalSignature,
-	}
-	if cfg.ForServerUsage {
-		usages = append(usages, certificatesv1.UsageServerAuth)
-	} else {
-		usages = append(usages, certificatesv1.UsageClientAuth)
-	}
-
-	return certificate.NewManager(&certificate.Config{
-		ClientsetFn:      f.clientsetFn,
-		SignerName:       cfg.SignerName,
-		GetTemplate:      getTemplate,
-		Usages:           usages,
-		CertificateStore: f.fileStore,
-	})
 }
