@@ -17,6 +17,7 @@ limitations under the License.
 package file
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -68,8 +69,18 @@ func TestFileExists(t *testing.T) {
 }
 
 func TestWriteAndReadObjectFromYamlFile(t *testing.T) {
-	tempDir := t.TempDir()
-	filePath := filepath.Join(tempDir, "pod.yaml")
+	// The backup uses the manifest's basename under /tmp. Reserve a unique
+	// name so concurrent runs cannot overwrite one another's backups.
+	backup, err := os.CreateTemp("/tmp", "openyurt-pod-*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupPath := backup.Name()
+	t.Cleanup(func() { os.Remove(backupPath) })
+	if err := backup.Close(); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(t.TempDir(), filepath.Base(backupPath))
 
 	pod := &v1.Pod{
 		TypeMeta: metav1.TypeMeta{
@@ -90,43 +101,44 @@ func TestWriteAndReadObjectFromYamlFile(t *testing.T) {
 		},
 	}
 
-	// 1. Test writing to a new file (non-existent target path)
-	err := WriteObjectToYamlFile(pod, filePath)
+	checkPod := func(wantImage string) {
+		t.Helper()
+		obj, err := ReadObjectFromYamlFile(filePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := obj.(*v1.Pod)
+		if !ok {
+			t.Fatalf("expected a Pod, got %T", obj)
+		}
+		if got.Name != pod.Name || got.Namespace != pod.Namespace {
+			t.Errorf("got %s/%s, want %s/%s", got.Namespace, got.Name, pod.Namespace, pod.Name)
+		}
+		if len(got.Spec.Containers) != 1 || got.Spec.Containers[0].Image != wantImage {
+			t.Errorf("expected one container with image %q, got %v", wantImage, got.Spec.Containers)
+		}
+	}
+
+	if err := WriteObjectToYamlFile(pod, filePath); err != nil {
+		t.Fatalf("writing a new manifest: %v", err)
+	}
+	checkPod("nginx:latest")
+	original, err := os.ReadFile(filePath)
 	if err != nil {
-		t.Fatalf("WriteObjectToYamlFile() error writing new file = %v", err)
+		t.Fatal(err)
 	}
 
-	exists, err := FileExists(filePath)
-	if err != nil || !exists {
-		t.Fatalf("WriteObjectToYamlFile() expected file to exist, exists=%v, err=%v", exists, err)
-	}
-
-	// 2. Test reading object back from YAML file
-	obj, err := ReadObjectFromYamlFile(filePath)
-	if err != nil {
-		t.Fatalf("ReadObjectFromYamlFile() error = %v", err)
-	}
-
-	readPod, ok := obj.(*v1.Pod)
-	if !ok {
-		t.Fatalf("ReadObjectFromYamlFile() returned wrong type: %T", obj)
-	}
-	if readPod.Name != pod.Name || readPod.Namespace != pod.Namespace {
-		t.Errorf("ReadObjectFromYamlFile() pod name/namespace mismatch, got %s/%s, want %s/%s",
-			readPod.Name, readPod.Namespace, pod.Name, pod.Namespace)
-	}
-
-	// 3. Test overwriting an existing file (triggers backupFile and path removal)
 	pod.Spec.Containers[0].Image = "nginx:1.21"
-	err = WriteObjectToYamlFile(pod, filePath)
-	if err != nil {
-		t.Fatalf("WriteObjectToYamlFile() error overwriting existing file = %v", err)
+	if err := WriteObjectToYamlFile(pod, filePath); err != nil {
+		t.Fatalf("overwriting the manifest: %v", err)
 	}
-
-	// Clean up backup file from /tmp if created
-	bakFile := filepath.Join("/tmp", filepath.Base(filePath))
-	if bakExists, _ := FileExists(bakFile); bakExists {
-		os.Remove(bakFile)
+	checkPod("nginx:1.21")
+	saved, err := os.ReadFile(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(saved, original) {
+		t.Errorf("backup differs from the original manifest: got %q, want %q", saved, original)
 	}
 }
 
@@ -164,7 +176,7 @@ func TestWriteObjectToYamlFile_Errors(t *testing.T) {
 	}
 
 	t.Run("invalid destination directory", func(t *testing.T) {
-		invalidPath := filepath.Join("/nonexistent-directory-xyz/sub", "file.yaml")
+		invalidPath := filepath.Join(t.TempDir(), "missing", "file.yaml")
 		err := WriteObjectToYamlFile(pod, invalidPath)
 		if err == nil {
 			t.Errorf("WriteObjectToYamlFile() expected error when writing to invalid directory")

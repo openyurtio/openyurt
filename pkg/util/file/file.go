@@ -76,12 +76,6 @@ func WriteObjectToYamlFile(obj runtime.Object, path string) error {
 		return err
 	}
 
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		os.Remove(tmpPath)
-		return err
-	}
-
-	// rename tmp path file to path file
 	if err := os.Rename(tmpPath, path); err != nil {
 		os.Remove(tmpPath)
 		return err
@@ -90,13 +84,10 @@ func WriteObjectToYamlFile(obj runtime.Object, path string) error {
 }
 
 func backupFile(path string) error {
-	if exists, err := FileExists(path); err != nil {
-		return err
-	} else if !exists {
+	src, err := os.Open(path)
+	if os.IsNotExist(err) {
 		return nil
 	}
-
-	src, err := os.Open(path)
 	if err != nil {
 		return err
 	}
