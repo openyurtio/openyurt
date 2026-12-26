@@ -193,6 +193,46 @@ func TestEnqueueRequestForConfigEvent(t *testing.T) {
 			},
 			expectedLen: 1,
 		},
+		{
+			name: "should get work queue len is 1 when Update ConfigMap adds InsecurePortKey",
+			eventHandler: func() {
+				oldConfigMap := mockConfigMap()
+				newConfigMap := oldConfigMap.DeepCopy()
+				delete(oldConfigMap.Data, util.ProxyServerInsecurePortKey)
+				h.Update(ctx, event.UpdateEvent{ObjectOld: oldConfigMap, ObjectNew: newConfigMap}, queue)
+			},
+			expectedLen: 1,
+		},
+		{
+			name: "should get work queue len is 1 when Update ConfigMap removes SecurePortKey",
+			eventHandler: func() {
+				oldConfigMap := mockConfigMap()
+				newConfigMap := oldConfigMap.DeepCopy()
+				delete(newConfigMap.Data, util.ProxyServerSecurePortKey)
+				h.Update(ctx, event.UpdateEvent{ObjectOld: oldConfigMap, ObjectNew: newConfigMap}, queue)
+			},
+			expectedLen: 1,
+		},
+		{
+			name: "should get work queue len is 1 when Update ConfigMap fixes invalid SecurePortKey",
+			eventHandler: func() {
+				oldConfigMap := mockConfigMap()
+				newConfigMap := oldConfigMap.DeepCopy()
+				oldConfigMap.Data[util.ProxyServerSecurePortKey] = "127.0.0.2"
+				h.Update(ctx, event.UpdateEvent{ObjectOld: oldConfigMap, ObjectNew: newConfigMap}, queue)
+			},
+			expectedLen: 1,
+		},
+		{
+			name: "should get work queue len is 0 when Update ConfigMap does not change ports",
+			eventHandler: func() {
+				oldConfigMap := mockConfigMap()
+				newConfigMap := oldConfigMap.DeepCopy()
+				newConfigMap.Data[util.RavenEnableTunnel] = "false"
+				h.Update(ctx, event.UpdateEvent{ObjectOld: oldConfigMap, ObjectNew: newConfigMap}, queue)
+			},
+			expectedLen: 0,
+		},
 	}
 
 	for _, tt := range tests {
