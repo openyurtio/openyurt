@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -136,4 +137,25 @@ func TestDeploymentManager(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, len(deploys), 0)
 
+}
+
+func TestDeploymentManagerExpressionSelector(t *testing.T) {
+	yas := testYAS.DeepCopy()
+	selector := &metav1.LabelSelector{
+		MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"test"},
+		}},
+	}
+	yas.Spec.DeploymentTemplate.Spec.Selector = selector
+	scheme := newOpenYurtScheme()
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(testNp.DeepCopy()).Build()
+	manager := &DeploymentManager{Client: cli, Scheme: scheme}
+	workload := &appsv1.Deployment{}
+
+	err := manager.ApplyTemplate(yas, testNp.Name, "revision", workload)
+	require.NoError(t, err)
+	require.NotNil(t, workload.Spec.Selector)
+	assert.Equal(t, selector.MatchExpressions, workload.Spec.Selector.MatchExpressions)
+	assert.Equal(t, testNp.Name, workload.Spec.Selector.MatchLabels[apps.PoolNameLabelKey])
+	assert.Nil(t, selector.MatchLabels)
 }

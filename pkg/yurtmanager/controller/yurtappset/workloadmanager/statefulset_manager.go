@@ -75,9 +75,10 @@ func (s *StatefulSetManager) ApplyTemplate(yas *v1beta1.YurtAppSet, nodepoolName
 	// TODO: remove this check after adding validation webhook
 	workload.Spec = *statefulsetTemplate.Spec.DeepCopy()
 	if workload.Spec.Selector == nil {
-		workload.Spec.Selector = &metav1.LabelSelector{
-			MatchLabels: map[string]string{},
-		}
+		workload.Spec.Selector = &metav1.LabelSelector{}
+	}
+	if workload.Spec.Selector.MatchLabels == nil {
+		workload.Spec.Selector.MatchLabels = make(map[string]string)
 	}
 	workload.Spec.Selector.MatchLabels[apps.PoolNameLabelKey] = nodepoolName
 	workload.Spec.Template.Labels = CombineMaps(workload.Spec.Template.Labels, statefulsetTemplate.Labels, map[string]string{

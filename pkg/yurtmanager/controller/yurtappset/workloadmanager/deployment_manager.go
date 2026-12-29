@@ -82,11 +82,10 @@ func (d *DeploymentManager) ApplyTemplate(yas *v1beta1.YurtAppSet, nodepoolName,
 	// deployment spec data
 	workload.Spec = *deployTemplate.Spec.DeepCopy()
 	if workload.Spec.Selector == nil {
-		// if no selector, create one
-		// add this check, because we have no yas webhook check to ensure deployment template is valid
-		workload.Spec.Selector = &metav1.LabelSelector{
-			MatchLabels: make(map[string]string, 0),
-		}
+		workload.Spec.Selector = &metav1.LabelSelector{}
+	}
+	if workload.Spec.Selector.MatchLabels == nil {
+		workload.Spec.Selector.MatchLabels = make(map[string]string)
 	}
 	workload.Spec.Selector.MatchLabels[apps.PoolNameLabelKey] = nodepoolName
 	workload.Spec.Template.Labels = CombineMaps(workload.Spec.Template.Labels, map[string]string{
