@@ -30,9 +30,11 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/util/cert"
 	"k8s.io/klog/v2"
 	anpserver "sigs.k8s.io/apiserver-network-proxy/pkg/server"
 
+	"github.com/openyurtio/openyurt/pkg/yurtmanager/webhook/util/generator"
 	ta "github.com/openyurtio/openyurt/pkg/yurttunnel/agent"
 	hw "github.com/openyurtio/openyurt/pkg/yurttunnel/handlerwrapper"
 	tr "github.com/openyurtio/openyurt/pkg/yurttunnel/handlerwrapper/tracerequest"
@@ -46,34 +48,42 @@ const (
 	ServerAgentPort          = 9518
 	HTTPPath                 = "yurttunel-test"
 	DummyServerResponse      = "dummy server"
-	RootCAFile               = "ca.pem"
-	GeneircCertFile          = "cert.pem"
-	GenericKeyFile           = "key.pem"
 	InterceptorServerUDSFile = "interceptor-proxier.sock"
 )
 
-func genCAPool(t *testing.T, CAPath string) *x509.CertPool {
-	caCertPEM, err := os.ReadFile(CAPath)
+// Each run needs a fresh certificate for both ends of the tunnel.
+func newTunnelTLS(t *testing.T) (*tls.Config, *tls.Config) {
+	t.Helper()
+	caKey, err := generator.NewPrivateKey()
 	if err != nil {
-		t.Fatalf("fail to load the CA: %v", err)
+		t.Fatal(err)
 	}
+	ca, err := cert.NewSelfSignedCACert(cert.Config{CommonName: "yurttunnel-test-ca"}, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := generator.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := generator.NewSignedCert(cert.Config{
+		CommonName: "localhost",
+		AltNames:   cert.AltNames{IPs: []net.IP{net.ParseIP("127.0.0.1")}},
+		Usages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}, key, ca, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	roots := x509.NewCertPool()
-	ok := roots.AppendCertsFromPEM(caCertPEM)
-	if !ok {
-		t.Fatal("fail to append the ca PEM to cert pool")
-	}
-	return roots
+	roots.AddCert(ca)
+	pair := []tls.Certificate{{Certificate: [][]byte{leaf.Raw}, PrivateKey: key}}
+	server := &tls.Config{Certificates: pair, ClientCAs: roots}
+	client := &tls.Config{Certificates: pair, RootCAs: roots, ServerName: "127.0.0.1"}
+	return server, client
 }
 
-func genCert(t *testing.T, certPath, keyPath string) tls.Certificate {
-	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
-	if err != nil {
-		t.Fatalf("fail to load the dummy server cert: %v", err)
-	}
-	return cert
-}
-
-func startDummyServer(t *testing.T) {
+func startDummyServer(t *testing.T, tlsCfg *tls.Config) {
 	m := http.NewServeMux()
 	m.HandleFunc("/"+HTTPPath, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -88,14 +98,9 @@ func startDummyServer(t *testing.T) {
 	})
 
 	s := &http.Server{
-		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{
-				genCert(t, GeneircCertFile, GenericKeyFile),
-			},
-			ClientCAs: genCAPool(t, RootCAFile),
-		},
-		Addr:    fmt.Sprintf(":%d", DummyServerPort),
-		Handler: m,
+		TLSConfig: tlsCfg,
+		Addr:      fmt.Sprintf("127.0.0.1:%d", DummyServerPort),
+		Handler:   m,
 	}
 
 	klog.Infof("[TEST] dummy-server is listening on :%d", DummyServerPort)
@@ -104,16 +109,11 @@ func startDummyServer(t *testing.T) {
 	}
 }
 
-func startDummyClient(t *testing.T, wg *sync.WaitGroup) {
+func startDummyClient(t *testing.T, wg *sync.WaitGroup, tlsCfg *tls.Config) {
 	defer wg.Done()
 	c := &http.Client{
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				Certificates: []tls.Certificate{
-					genCert(t, GeneircCertFile, GenericKeyFile),
-				},
-				RootCAs: genCAPool(t, RootCAFile),
-			},
+			TLSClientConfig: tlsCfg,
 			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 				return net.Dial("tcp", "127.0.0.1:9516")
 			},
@@ -128,10 +128,11 @@ func startDummyClient(t *testing.T, wg *sync.WaitGroup) {
 	rep, err := c.Do(r)
 	if err != nil {
 		t.Errorf("fail to send request to the server: %v", err)
+		return
 	}
 	if rep.StatusCode != http.StatusOK {
 		t.Errorf("the response status code is incorrect, expect: %d, get: %d",
-			http.StatusOK, r.Response.StatusCode)
+			http.StatusOK, rep.StatusCode)
 	}
 	defer rep.Body.Close()
 	content, err := io.ReadAll(rep.Body)
@@ -146,13 +147,7 @@ func startDummyClient(t *testing.T, wg *sync.WaitGroup) {
 	klog.Info("[TEST] successfully send request to the Dummy server")
 }
 
-func startTunnelServer(t *testing.T) {
-	tlsCfg := tls.Config{
-		Certificates: []tls.Certificate{
-			genCert(t, GeneircCertFile, GenericKeyFile),
-		},
-		ClientCAs: genCAPool(t, RootCAFile),
-	}
+func startTunnelServer(tlsCfg *tls.Config) {
 	wrappers := hw.HandlerWrappers([]hw.Middleware{
 		tr.NewTraceReqMiddleware(),
 	})
@@ -163,14 +158,14 @@ func startTunnelServer(t *testing.T) {
 	}
 
 	tunnelServer := ts.NewTunnelServer(
-		false,                                /*egressSelectorEnabled*/
-		InterceptorServerUDSFile,             /* interceptorServerUDSFile*/
-		fmt.Sprintf(":%d", ServerMasterPort), /* serverMasterAddr */
-		fmt.Sprintf(":%d", ServerMasterInsecurePort), /* serverMasterInsecureAddr */
-		fmt.Sprintf(":%d", ServerAgentPort),          /* serverAgentAddr */
-		1,                                            /* serverCount */
-		&tlsCfg,                                      /* tlsCfg */
-		&tlsCfg,
+		false,                    /*egressSelectorEnabled*/
+		InterceptorServerUDSFile, /* interceptorServerUDSFile*/
+		fmt.Sprintf("127.0.0.1:%d", ServerMasterPort),         /* serverMasterAddr */
+		fmt.Sprintf("127.0.0.1:%d", ServerMasterInsecurePort), /* serverMasterInsecureAddr */
+		fmt.Sprintf("127.0.0.1:%d", ServerAgentPort),          /* serverAgentAddr */
+		1,      /* serverCount */
+		tlsCfg, /* tlsCfg */
+		tlsCfg,
 		wrappers,                                /* hw.HandlerWrappers */
 		string(anpserver.ProxyStrategyDestHost), /* proxyStrategy */
 	)
@@ -178,19 +173,12 @@ func startTunnelServer(t *testing.T) {
 	klog.Info("[TEST] Yurttunnel Server is running")
 }
 
-func startTunnelAgent(t *testing.T) {
-	tlsCfg := tls.Config{
-		Certificates: []tls.Certificate{
-			genCert(t, GeneircCertFile, GenericKeyFile),
-		},
-		RootCAs:    genCAPool(t, RootCAFile),
-		ServerName: "127.0.0.1",
-	}
+func startTunnelAgent(tlsCfg *tls.Config) {
 	tunnelAgent := ta.NewTunnelAgent(
-		&tlsCfg,                             /* tlsCfg */
-		fmt.Sprintf(":%d", ServerAgentPort), /* tunnelServerAddr */
-		"dummy-agent",                       /* nodeName */
-		"ipv4=127.0.0.1&host=localhost",     /* agentIdentifiers */
+		tlsCfg, /* tlsCfg */
+		fmt.Sprintf("127.0.0.1:%d", ServerAgentPort), /* tunnelServerAddr */
+		"dummy-agent",                   /* nodeName */
+		"ipv4=127.0.0.1&host=localhost", /* agentIdentifiers */
 	)
 	tunnelAgent.Run(wait.NeverStop)
 	klog.Info("[TEST] Yurttunnel Agent is running")
@@ -203,20 +191,21 @@ func TestYurttunnel(t *testing.T) {
 			os.Remove(InterceptorServerUDSFile)
 		}
 	}()
+	serverTLS, clientTLS := newTunnelTLS(t)
 	var wg sync.WaitGroup
 	// 1. start a dummy server
-	go startDummyServer(t)
+	go startDummyServer(t, serverTLS.Clone())
 
 	// 2. setup a tunnel server
-	go startTunnelServer(t)
+	go startTunnelServer(serverTLS)
 	time.Sleep(1 * time.Second)
 
 	// // 3. setup a tunnel agent
-	go startTunnelAgent(t)
+	go startTunnelAgent(clientTLS.Clone())
 	time.Sleep(1 * time.Second)
 
 	// 4. create a dummy client and send requests to the tunnel server
 	wg.Add(1)
-	go startDummyClient(t, &wg)
+	go startDummyClient(t, &wg, clientTLS)
 	wg.Wait()
 }
