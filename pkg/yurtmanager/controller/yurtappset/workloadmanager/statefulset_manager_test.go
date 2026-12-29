@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -133,4 +134,25 @@ func TestStatefulSetManager(t *testing.T) {
 	statefulSets, err = mgr.List(stsYAS)
 	assert.Nil(t, err)
 	assert.Equal(t, len(statefulSets), 0)
+}
+
+func TestStatefulSetManagerExpressionSelector(t *testing.T) {
+	yas := stsYAS.DeepCopy()
+	selector := &metav1.LabelSelector{
+		MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"test"},
+		}},
+	}
+	yas.Spec.StatefulSetTemplate.Spec.Selector = selector
+	scheme := newOpenYurtScheme()
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stsNp.DeepCopy()).Build()
+	manager := &StatefulSetManager{Client: cli, Scheme: scheme}
+	workload := &appsv1.StatefulSet{}
+
+	err := manager.ApplyTemplate(yas, stsNp.Name, "revision", workload)
+	require.NoError(t, err)
+	require.NotNil(t, workload.Spec.Selector)
+	assert.Equal(t, selector.MatchExpressions, workload.Spec.Selector.MatchExpressions)
+	assert.Equal(t, stsNp.Name, workload.Spec.Selector.MatchLabels[apps.PoolNameLabelKey])
+	assert.Nil(t, selector.MatchLabels)
 }
