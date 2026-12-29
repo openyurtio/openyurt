@@ -161,6 +161,53 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 		},
+		"wildcard pool scoped metadata": {
+			pools: &appsv1beta2.NodePoolList{
+				Items: []appsv1beta2.NodePool{
+					{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "hangzhou",
+						},
+						Spec: appsv1beta2.NodePoolSpec{
+							Type: appsv1beta2.Edge,
+							Labels: map[string]string{
+								"region": "hangzhou",
+							},
+							PoolScopeMetadata: []metav1.GroupVersionResource{
+								{
+									Group:    "",
+									Resource: "services",
+									Version:  "v1",
+								},
+								{
+									Group:    "*",
+									Resource: "*",
+									Version:  "*",
+								},
+								{
+									Group:    "",
+									Resource: "",
+									Version:  "v1",
+								},
+							},
+						},
+					},
+				},
+			},
+			existingClusterRole: nil,
+			expectedClusterRole: &v1.ClusterRole{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: leaderRoleName,
+				},
+				Rules: []v1.PolicyRule{
+					{
+						APIGroups: []string{""},
+						Resources: []string{"services"},
+						Verbs:     []string{"list", "watch"},
+					},
+				},
+			},
+		},
 		"multiple nodepools": {
 			pools: &appsv1beta2.NodePoolList{
 				Items: []appsv1beta2.NodePool{
