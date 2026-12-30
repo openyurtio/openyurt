@@ -153,6 +153,15 @@ func (r *ReconcileHubLeaderRBAC) reconcileHubLeaderRBAC(
 	rules := make([]v1.PolicyRule, 0, len(nodepools.Items))
 	for _, np := range nodepools.Items {
 		for _, gvr := range np.Spec.PoolScopeMetadata {
+			if !isConcretePoolScopeMetadata(gvr) {
+				klog.Warningf(
+					"nodepool %s: skip pool scope metadata %v, group and resource must name one concrete resource",
+					np.Name,
+					gvr,
+				)
+				continue
+			}
+
 			if _, ok := processedGVR[gvr.Group]; ok {
 				processedGVR[gvr.Group].Insert(gvr.Resource)
 				continue
@@ -208,6 +217,19 @@ func (r *ReconcileHubLeaderRBAC) reconcileHubLeaderRBAC(
 
 	clusterRole.Rules = rules
 	return r.Update(ctx, clusterRole)
+}
+
+// isConcretePoolScopeMetadata reports whether a pool scope metadata entry names
+// one concrete resource. The multiplexer matches a request against the exact
+// GroupVersionResource string, so a wildcard entry can never be served by it,
+// while copying that wildcard into the leader cluster role would grant list and
+// watch on every resource in the cluster.
+func isConcretePoolScopeMetadata(gvr metav1.GroupVersionResource) bool {
+	if gvr.Resource == "" || gvr.Resource == "*" {
+		return false
+	}
+
+	return gvr.Group != "*"
 }
 
 // hasPolicyChanged checks if the policy rules have changed
