@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/json"
 	"k8s.io/kubectl/pkg/util/podutils"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -75,6 +76,7 @@ func New(c client.Client, instance *appsv1alpha1.YurtStaticSet, workerPodName, h
 		return nil, err
 	}
 
+	workerPrefix := workerPodName + instance.Name + "-"
 	for i, pod := range podList.Items {
 		nodeName := pod.Spec.NodeName
 		if nodeName == "" || pod.DeletionTimestamp != nil {
@@ -89,9 +91,9 @@ func New(c client.Client, instance *appsv1alpha1.YurtStaticSet, workerPodName, h
 			}
 		}
 
-		// The name format of worker pods are `WorkerPodName-YssName-NodeName-Hash`
-		name := workerPodName + instance.Name
-		if strings.Contains(pod.Name, name) {
+		// A worker name can also start with the name of a shorter set.
+		// Check the controller UID so we never manage another set's pods.
+		if strings.HasPrefix(pod.Name, workerPrefix) && metav1.IsControlledBy(&pod, instance) {
 			// initialize worker pod info
 			if err := initWorkerPodInfo(nodeName, hash, &podList.Items[i], infos); err != nil {
 				return nil, err

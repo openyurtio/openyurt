@@ -64,7 +64,7 @@ func newPod(podName string, nodeName string, namespace string, isStaticPod bool)
 			Annotations: map[string]string{
 				podutil.ConfigSourceAnnotationKey: "true",
 			},
-			Name:      UpgradeWorkerPodPrefix + podName + "-" + rand.String(10),
+			Name:      UpgradeWorkerPodPrefix + podName + "-" + nodeName + "-" + rand.String(10),
 			Namespace: namespace,
 		},
 		Spec: corev1.PodSpec{NodeName: nodeName},
@@ -73,6 +73,12 @@ func newPod(podName string, nodeName string, namespace string, isStaticPod bool)
 	if isStaticPod {
 		pod.Name = podName + "-" + nodeName
 		pod.OwnerReferences = []metav1.OwnerReference{{Kind: "Node"}}
+	} else {
+		owner := newStaticPod()
+		owner.Name = podName
+		pod.OwnerReferences = []metav1.OwnerReference{
+			*metav1.NewControllerRef(owner, appsv1alpha1.GroupVersion.WithKind("YurtStaticSet")),
+		}
 	}
 
 	return pod
@@ -94,6 +100,7 @@ func newStaticPod() *appsv1alpha1.YurtStaticSet {
 				podutil.ConfigSourceAnnotationKey: "true",
 			},
 			Name:      fakeStaticPodName,
+			UID:       "current-set",
 			Namespace: metav1.NamespaceDefault,
 		},
 		Spec:   appsv1alpha1.YurtStaticSetSpec{},
@@ -135,6 +142,30 @@ func Test_ConstructStaticPodsUpgradeInfoList(t *testing.T) {
 			t.Fatalf("Fail to test ConstructStaticPodsUpgradeInfoList, got %v, want %v", spi, expect)
 		}
 	})
+}
+
+func TestNewIgnoresWorkersFromOtherSets(t *testing.T) {
+	set := newStaticPod()
+	own := newPod(set.Name, "node1", set.Namespace, false)
+	own.Annotations[StaticPodHashAnnotation] = "oldhash"
+
+	other := newPod(set.Name+"-cloud", "node2", set.Namespace, false)
+	other.OwnerReferences[0].UID = "cloud-set"
+
+	stale := newPod(set.Name, "node3", set.Namespace, false)
+	stale.OwnerReferences[0].UID = "previous-set"
+
+	c := fake.NewClientBuilder().WithObjects(own, other, stale).Build()
+	infos, err := New(c, set, UpgradeWorkerPodPrefix, "newhash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 1 {
+		t.Fatalf("only the current set's worker should be included, got %d nodes", len(infos))
+	}
+	if info := infos["node1"]; info == nil || !info.WorkerPodDeleteNeeded {
+		t.Fatal("the current set's outdated worker should be marked for deletion")
+	}
 }
 
 func TestNodes(t *testing.T) {
