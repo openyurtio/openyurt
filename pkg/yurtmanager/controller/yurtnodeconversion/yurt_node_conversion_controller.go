@@ -158,7 +158,7 @@ func (r *ReconcileYurtNodeConversion) Reconcile(ctx context.Context, req reconci
 	// Reconcile only updates control-plane state around that Job instead of
 	// starting a new round in parallel
 	if job != nil {
-		return r.reconcileExistingJob(ctx, node, job, desiredAction, currentJobAction)
+		return r.reconcileExistingJob(ctx, node, job, currentJobAction)
 	}
 
 	// Stage 3: no Job exists. fallback: handles cases where host-level work succeeded
@@ -166,6 +166,10 @@ func (r *ReconcileYurtNodeConversion) Reconcile(ctx context.Context, req reconci
 	if action := interruptedFinalizationAction(node, cond); action != actionNone {
 		klog.V(4).Info(Format("node(%s) resumes interrupted %s finalization without an active job", node.Name, action))
 		return reconcile.Result{}, r.handleSuccessfulAction(ctx, node.Name, action, nil)
+	}
+
+	if desiredAction == actionNone && isUnsettledCondition(cond) {
+		return r.resumeUnsettledRound(ctx, node, nodePoolName)
 	}
 
 	if desiredAction == actionNone {
@@ -178,11 +182,14 @@ func (r *ReconcileYurtNodeConversion) Reconcile(ctx context.Context, req reconci
 }
 
 func (r *ReconcileYurtNodeConversion) reconcileExistingJob(
-	ctx context.Context, node *corev1.Node, job *batchv1.Job,
-	desiredAction, currentJobAction string,
+	ctx context.Context, node *corev1.Node, job *batchv1.Job, currentJobAction string,
 ) (reconcile.Result, error) {
-	if isStaleJobForAction(currentJobAction, desiredAction) {
-		return r.handleStaleJob(ctx, node, job, desiredAction, currentJobAction)
+	stale, err := r.isStaleJob(ctx, node, currentJobAction)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("check whether %s job %s is stale for node %s: %w", currentJobAction, job.Name, node.Name, err)
+	}
+	if stale {
+		return r.handleStaleJob(ctx, node, job, currentJobAction)
 	}
 
 	// Job failure terminates the current round and keeps the node cordoned
@@ -221,35 +228,104 @@ func (r *ReconcileYurtNodeConversion) reconcileExistingJob(
 	return reconcile.Result{}, nil
 }
 
-// handleStaleJob handles a Job that belongs to the previous conversion direction
+// isStaleJob reports whether the NodePool label now requires the opposite direction
+// of the existing Job. It deliberately ignores the edge-worker label: that label is
+// only updated when a round ends, so it can't tell whether an unfinished round is
+// still wanted.
+func (r *ReconcileYurtNodeConversion) isStaleJob(ctx context.Context, node *corev1.Node, currentJobAction string) (bool, error) {
+	switch currentJobAction {
+	case actionConvert:
+		return !hasNodePoolLabel(node), nil
+	case actionRevert:
+		if !hasNodePoolLabel(node) {
+			return false, nil
+		}
+		// A non-Edge NodePool never starts a convert round, so the revert is still wanted.
+		return r.isEdgeNodePool(ctx, node.Labels[projectinfo.GetNodePoolLabel()])
+	default:
+		return false, nil
+	}
+}
+
+// handleStaleJob moves the node from a Job that is no longer wanted to the opposite
+// round. The Job may already have changed the host, so it is left to finish and is
+// then undone by the opposite round. The node stays cordoned the whole time.
 func (r *ReconcileYurtNodeConversion) handleStaleJob(
-	ctx context.Context, node *corev1.Node, job *batchv1.Job,
-	desiredAction, currentJobAction string,
+	ctx context.Context, node *corev1.Node, job *batchv1.Job, currentJobAction string,
 ) (reconcile.Result, error) {
+	if err := r.ensureNodeUnschedulable(ctx, node.Name, true); err != nil {
+		return reconcile.Result{}, fmt.Errorf("keep node %s cordoned for stale %s job: %w", node.Name, currentJobAction, err)
+	}
+
+	cond := newConversionCondition(currentJobAction, conditionReasonForInProgress(currentJobAction), inProgressMessage(node.Name, currentJobAction))
+	if isJobFailed(job) {
+		cond = newConversionCondition(currentJobAction, failedReasonForAction(currentJobAction), failedMessage(job, currentJobAction))
+	}
+	if err := r.ensureNodeConversionCondition(ctx, node.Name, cond); err != nil {
+		return reconcile.Result{}, fmt.Errorf("set conversion condition for node %s with stale %s job: %w", node.Name, currentJobAction, err)
+	}
+
+	if !isJobFinished(job) {
+		klog.V(4).Info(Format("node(%s) keeps stale in-flight %s job %s until it finishes", node.Name, currentJobAction, job.Name))
+		return reconcile.Result{}, nil
+	}
+
+	// Record the pending opposite round in the edge-worker label before the Job goes
+	// away, so that the round still starts if the controller restarts in between.
+	if err := r.ensureEdgeWorkerLabel(ctx, node.Name, currentJobAction == actionConvert); err != nil {
+		return reconcile.Result{}, fmt.Errorf("update edge-worker label of node %s after stale %s job: %w", node.Name, currentJobAction, err)
+	}
+	if currentJobAction == actionRevert {
+		// Drop the zone of the previous NodePool, the next convert sets the new one.
+		if err := r.ensureTopologyZoneLabel(ctx, node.Name, false, ""); err != nil {
+			return reconcile.Result{}, fmt.Errorf("clean zone label of node %s after stale revert job: %w", node.Name, err)
+		}
+	}
+
+	if controllerutil.ContainsFinalizer(job, conversionJobFinalizer) {
+		controllerutil.RemoveFinalizer(job, conversionJobFinalizer)
+		if err := r.Update(ctx, job); err != nil {
+			return reconcile.Result{}, fmt.Errorf("remove finalizer from stale job %s: %w", job.Name, err)
+		}
+	}
 	if job.DeletionTimestamp != nil {
 		klog.V(4).Info(Format("node(%s) stale job %s is already deleting, waiting for it to be removed", node.Name, job.Name))
 		return reconcile.Result{}, nil
 	}
 
-	if isJobFinished(job) {
-		klog.V(4).Info(Format("node(%s) deleting stale job %s, desiredAction=%s currentJobAction=%s",
-			node.Name, job.Name, desiredAction, currentJobAction))
-
-		if controllerutil.ContainsFinalizer(job, conversionJobFinalizer) {
-			controllerutil.RemoveFinalizer(job, conversionJobFinalizer)
-			if err := r.Update(ctx, job); err != nil {
-				return reconcile.Result{}, fmt.Errorf("remove finalizer from stale job %s: %w", job.Name, err)
-			}
-		}
-
-		if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
-			return reconcile.Result{}, fmt.Errorf("delete stale conversion job %s for node %s: %w", job.Name, node.Name, err)
-		}
-		return reconcile.Result{Requeue: true}, nil
+	klog.Info(Format("node(%s) deleting stale %s job %s before starting the opposite round", node.Name, currentJobAction, job.Name))
+	if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
+		return reconcile.Result{}, fmt.Errorf("delete stale conversion job %s for node %s: %w", job.Name, node.Name, err)
 	}
-	klog.V(4).Info(Format("node(%s) keeps stale in-flight job %s until it finishes, desiredAction=%s currentJobAction=%s",
-		node.Name, job.Name, desiredAction, currentJobAction))
-	return reconcile.Result{}, nil
+	return reconcile.Result{Requeue: true}, nil
+}
+
+// resumeUnsettledRound handles a node whose labels look settled although its last round
+// failed or was superseded and the Job is gone. Without it the node would stay cordoned.
+func (r *ReconcileYurtNodeConversion) resumeUnsettledRound(
+	ctx context.Context, node *corev1.Node, nodePoolName string,
+) (reconcile.Result, error) {
+	action := actionRevert
+	if hasNodePoolLabel(node) {
+		isEdge, err := r.isEdgeNodePool(ctx, nodePoolName)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("check nodepool type for node %s: %w", node.Name, err)
+		}
+		if isEdge {
+			action = actionConvert
+		}
+	}
+
+	klog.Info(Format("node(%s) has an unsettled conversion round without a job, starting %s", node.Name, action))
+	if err := r.ensureNodeUnschedulable(ctx, node.Name, true); err != nil {
+		return reconcile.Result{}, fmt.Errorf("cordon node %s before resuming %s: %w", node.Name, action, err)
+	}
+	// Restore the label the round starts from, otherwise its in-progress condition
+	// would be mistaken for an interrupted finalization.
+	if err := r.ensureEdgeWorkerLabel(ctx, node.Name, action == actionRevert); err != nil {
+		return reconcile.Result{}, fmt.Errorf("update edge-worker label of node %s before resuming %s: %w", node.Name, action, err)
+	}
+	return r.startNewConversionRound(ctx, node.Name, nodePoolName, action)
 }
 
 // startNewConversionRound cordons the node, sets the in-progress condition and creates a new conversion Job
@@ -703,6 +779,12 @@ func isInProgressConditionForAction(cond *corev1.NodeCondition, action string) b
 	}
 }
 
+// isUnsettledCondition reports whether the last round was neither converted nor reverted
+func isUnsettledCondition(cond *corev1.NodeCondition) bool {
+	action := conditionAction(cond)
+	return action != actionNone && !hasSucceededConditionForAction(cond, action)
+}
+
 func hasSucceededConditionForAction(cond *corev1.NodeCondition, action string) bool {
 	if cond == nil || cond.Status != corev1.ConditionFalse {
 		return false
@@ -737,16 +819,6 @@ func jobAction(job *batchv1.Job) (string, error) {
 	default:
 		return actionNone, fmt.Errorf("conversion job %s has unsupported command %q", conversionJobNameFromJob(job), command)
 	}
-}
-
-// isStaleJobForAction detects that the existing Job belongs to an action
-// that no longer matches the desiredAction from the node's labels (including
-// when labels are removed and desiredAction is actionNone).
-func isStaleJobForAction(jobAction, desiredAction string) bool {
-	if jobAction == actionNone {
-		return false
-	}
-	return jobAction != desiredAction
 }
 
 func isJobFinished(job *batchv1.Job) bool {
@@ -788,7 +860,7 @@ func nodePoolLabelPredicate() predicate.Funcs {
 			if !ok {
 				return false
 			}
-			return hasNodePoolLabel(node) || isEdgeWorkerNode(node)
+			return hasNodePoolLabel(node) || isEdgeWorkerNode(node) || isUnsettledCondition(getConversionCondition(node))
 		},
 		UpdateFunc: func(evt event.UpdateEvent) bool {
 			oldNode, ok := evt.ObjectOld.(*corev1.Node)
