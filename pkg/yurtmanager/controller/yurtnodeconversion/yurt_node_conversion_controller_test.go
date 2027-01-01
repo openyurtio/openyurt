@@ -282,6 +282,188 @@ func TestReconcileDeleteStaleFinishedJob(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// TestReconcileTransitionToOppositeRound changes the NodePool label while a Job is still
+// running and follows the node until the opposite round is done. The node must stay
+// cordoned from the first round until the end of the second one.
+func TestReconcileTransitionToOppositeRound(t *testing.T) {
+	poolLabel, edgeLabel := projectinfo.GetNodePoolLabel(), projectinfo.GetEdgeWorkerLabelKey()
+
+	// labels are the node's labels after the user changed the NodePool label mid-round
+	convertRemoved := map[string]string{}
+	revertReAdded := map[string]string{poolLabel: "pool-b", edgeLabel: "true", zoneLabel: "pool-a"}
+
+	tests := map[string]struct {
+		labels          map[string]string
+		firstAction     string
+		firstJobResult  batchv1.JobConditionType
+		edgeBetween     string
+		secondAction    string
+		finalEdgeWorker string
+		finalZone       string
+		finalReason     string
+	}{
+		"convert succeeds then reverts": {convertRemoved, actionConvert, batchv1.JobComplete, "true", actionRevert, "", "", reasonReverted},
+		"convert fails then reverts":    {convertRemoved, actionConvert, batchv1.JobFailed, "true", actionRevert, "", "", reasonReverted},
+		"revert succeeds then converts": {revertReAdded, actionRevert, batchv1.JobComplete, "", actionConvert, "true", "pool-b", reasonConverted},
+		"revert fails then converts":    {revertReAdded, actionRevert, batchv1.JobFailed, "", actionConvert, "true", "pool-b", reasonConverted},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			node := newNode("node-a", tt.labels, true, newNodeCondition(conditionReasonForInProgress(tt.firstAction), corev1.ConditionFalse))
+			r, cli := newReconcilerForTest(t, node, newConversionJobForTest(t, tt.firstAction, "node-a"),
+				newEdgeNodePool("pool-a"), newEdgeNodePool("pool-b"))
+
+			// The stale Job is still running: keep it and wait
+			assert.False(t, reconcileNodeForTest(t, r).Requeue)
+			assertConversionJobAction(t, r, tt.firstAction)
+			current := getNodeForTest(t, cli)
+			assert.True(t, current.Spec.Unschedulable)
+			assert.Equal(t, tt.labels[edgeLabel], current.Labels[edgeLabel])
+
+			// The stale Job finishes: delete it and record the pending round
+			finishConversionJobForTest(t, r, tt.firstJobResult)
+			assert.True(t, reconcileNodeForTest(t, r).Requeue)
+			assertConversionJobAction(t, r, actionNone)
+			current = getNodeForTest(t, cli)
+			assert.True(t, current.Spec.Unschedulable)
+			assert.Equal(t, tt.edgeBetween, current.Labels[edgeLabel])
+			assert.Equal(t, tt.firstJobResult == batchv1.JobFailed, getConversionCondition(current).Status == corev1.ConditionTrue)
+
+			// The opposite round starts
+			reconcileNodeForTest(t, r)
+			assertConversionJobAction(t, r, tt.secondAction)
+			current = getNodeForTest(t, cli)
+			assert.True(t, current.Spec.Unschedulable)
+			assert.Equal(t, conditionReasonForInProgress(tt.secondAction), getConversionCondition(current).Reason)
+
+			// The opposite round succeeds: only now is the node schedulable again
+			finishConversionJobForTest(t, r, batchv1.JobComplete)
+			reconcileNodeForTest(t, r)
+			current = getNodeForTest(t, cli)
+			assert.False(t, current.Spec.Unschedulable)
+			assert.Equal(t, tt.finalEdgeWorker, current.Labels[edgeLabel])
+			assert.Equal(t, tt.finalZone, current.Labels[zoneLabel])
+			assert.Equal(t, tt.finalReason, getConversionCondition(current).Reason)
+		})
+	}
+}
+
+// The user can change the label back after the stale Job is gone but before the opposite
+// round starts. The node must end up settled and not stay cordoned.
+func TestReconcileLabelRestoredBetweenRounds(t *testing.T) {
+	for _, result := range []batchv1.JobConditionType{batchv1.JobComplete, batchv1.JobFailed} {
+		t.Run(string(result), func(t *testing.T) {
+			node := newNode("node-a", nil, true, newNodeCondition(reasonConverting, corev1.ConditionFalse))
+			r, cli := newReconcilerForTest(t, node, newConversionJobForTest(t, actionConvert, "node-a"), newEdgeNodePool("pool-a"))
+			finishConversionJobForTest(t, r, result)
+			require.True(t, reconcileNodeForTest(t, r).Requeue)
+
+			current := getNodeForTest(t, cli)
+			current.Labels[projectinfo.GetNodePoolLabel()] = "pool-a"
+			require.NoError(t, cli.Update(context.Background(), current))
+			reconcileNodeForTest(t, r)
+
+			if result == batchv1.JobFailed {
+				// the failed convert has to run again
+				assertConversionJobAction(t, r, actionConvert)
+				assert.True(t, getNodeForTest(t, cli).Spec.Unschedulable)
+				finishConversionJobForTest(t, r, batchv1.JobComplete)
+				reconcileNodeForTest(t, r)
+			}
+
+			current = getNodeForTest(t, cli)
+			assert.False(t, current.Spec.Unschedulable)
+			assert.Equal(t, "true", current.Labels[projectinfo.GetEdgeWorkerLabelKey()])
+			assert.Equal(t, reasonConverted, getConversionCondition(current).Reason)
+		})
+	}
+}
+
+func TestReconcileRevertSuccessWithCloudNodePool(t *testing.T) {
+	node := newNode("node-a", map[string]string{
+		projectinfo.GetNodePoolLabel():      "pool-cloud",
+		projectinfo.GetEdgeWorkerLabelKey(): "true",
+	}, true, newNodeCondition(reasonReverting, corev1.ConditionFalse))
+	r, cli := newReconcilerForTest(t, node, newConversionJobForTest(t, actionRevert, "node-a"), newCloudNodePool("pool-cloud"))
+	finishConversionJobForTest(t, r, batchv1.JobComplete)
+
+	reconcileNodeForTest(t, r)
+
+	current := getNodeForTest(t, cli)
+	assert.False(t, current.Spec.Unschedulable)
+	assert.Empty(t, current.Labels[projectinfo.GetEdgeWorkerLabelKey()])
+	assert.Equal(t, reasonReverted, getConversionCondition(current).Reason)
+}
+
+func TestReconcileResumeUnsettledRoundWithoutJob(t *testing.T) {
+	noLabels := map[string]string{}
+	edgePool := map[string]string{projectinfo.GetNodePoolLabel(): "pool-a", projectinfo.GetEdgeWorkerLabelKey(): "true"}
+	cloudPool := map[string]string{projectinfo.GetNodePoolLabel(): "pool-cloud", projectinfo.GetEdgeWorkerLabelKey(): "true"}
+
+	tests := map[string]struct {
+		labels map[string]string
+		reason string
+		status corev1.ConditionStatus
+		action string
+	}{
+		"label removed during convert":       {noLabels, reasonConverting, corev1.ConditionFalse, actionRevert},
+		"label removed after failed convert": {noLabels, reasonConvertFailed, corev1.ConditionTrue, actionRevert},
+		"label added during revert":          {edgePool, reasonReverting, corev1.ConditionFalse, actionConvert},
+		"label added after failed revert":    {edgePool, reasonRevertFailed, corev1.ConditionTrue, actionConvert},
+		"cloud pool after failed revert":     {cloudPool, reasonRevertFailed, corev1.ConditionTrue, actionRevert},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			node := newNode("node-a", tt.labels, true, newNodeCondition(tt.reason, tt.status))
+			assert.True(t, nodePoolLabelPredicate().Create(event.CreateEvent{Object: node}))
+			r, cli := newReconcilerForTest(t, node, newEdgeNodePool("pool-a"), newCloudNodePool("pool-cloud"))
+
+			reconcileNodeForTest(t, r)
+
+			assertConversionJobAction(t, r, tt.action)
+			current := getNodeForTest(t, cli)
+			assert.True(t, current.Spec.Unschedulable)
+			assert.Equal(t, tt.action == actionRevert, isEdgeWorkerNode(current))
+			assert.Equal(t, conditionReasonForInProgress(tt.action), getConversionCondition(current).Reason)
+		})
+	}
+}
+
+func reconcileNodeForTest(t *testing.T, r *ReconcileYurtNodeConversion) reconcile.Result {
+	t.Helper()
+	result, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Name: "node-a"}})
+	require.NoError(t, err)
+	return result
+}
+
+func getNodeForTest(t *testing.T, cli client.Client) *corev1.Node {
+	t.Helper()
+	node := &corev1.Node{}
+	require.NoError(t, cli.Get(context.Background(), types.NamespacedName{Name: "node-a"}, node))
+	return node
+}
+
+// assertConversionJobAction checks the direction of the existing Job, actionNone means no Job
+func assertConversionJobAction(t *testing.T, r *ReconcileYurtNodeConversion, expected string) {
+	t.Helper()
+	job, err := r.getConversionJob(context.Background(), "node-a")
+	require.NoError(t, err)
+	action, err := jobAction(job)
+	require.NoError(t, err)
+	assert.Equal(t, expected, action)
+}
+
+func finishConversionJobForTest(t *testing.T, r *ReconcileYurtNodeConversion, result batchv1.JobConditionType) {
+	t.Helper()
+	job, err := r.getConversionJob(context.Background(), "node-a")
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	job.Status.Conditions = []batchv1.JobCondition{{Type: result, Status: corev1.ConditionTrue}}
+	require.NoError(t, r.Status().Update(context.Background(), job))
+}
+
 func TestReconcileIgnoreDeletingStaleJob(t *testing.T) {
 	node := newNode("node-a", map[string]string{
 		projectinfo.GetEdgeWorkerLabelKey(): "true",
