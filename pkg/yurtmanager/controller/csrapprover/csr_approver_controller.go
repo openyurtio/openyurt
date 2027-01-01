@@ -45,6 +45,11 @@ import (
 	"github.com/openyurtio/openyurt/pkg/yurttunnel/constants"
 )
 
+const (
+	ravenAgentUsername        = "system:serviceaccount:kube-system:raven-agent-account"
+	ravenServerCertCommonName = "system:node:tunnel-proxy-server"
+)
+
 var (
 	csrV1Resource = certificatesv1.SchemeGroupVersion.WithResource("certificatesigningrequests")
 
@@ -60,13 +65,28 @@ var (
 		string(certificatesv1.UsageKeyEncipherment),
 		string(certificatesv1.UsageServerAuth))
 
+	ravenRecognizers = map[string]csrRecognizer{
+		constants.YurtTunnelProxyClientCSRCN: {
+			recognize:  isYurtTunnelProxyClientCert,
+			successMsg: "Auto approving tunnel-server proxy client certificate",
+		},
+		constants.YurtTunnelAgentCSRCN: {
+			recognize:  isYurtTunnelAgentCert,
+			successMsg: "Auto approving tunnel-agent client certificate",
+		},
+		ravenServerCertCommonName: {
+			recognize:  isYurtTLSServerCert,
+			successMsg: "Auto approving openyurt tls server certificate",
+		},
+	}
+
 	recognizers = []csrRecognizer{
 		{
 			recognize:  isYurtHubNodeCert,
 			successMsg: "Auto approving yurthub node client certificate",
 		},
 		{
-			recognize:  isYurtTLSServerCert,
+			recognize:  isYurtHubServerCert,
 			successMsg: "Auto approving openyurt tls server certificate",
 		},
 		{
@@ -221,6 +241,21 @@ func isYurtCSR(csr *certificatesv1.CertificateSigningRequest) (bool, string) {
 		return false, successMsg
 	}
 
+	// Reserve Raven identities before generic recognizers to prevent approval through another template.
+	if r, protected := ravenRecognizers[x509cr.Subject.CommonName]; protected {
+		if csr.Spec.Username != ravenAgentUsername {
+			klog.InfoS("Leaving Raven CSR pending: unauthorized requester",
+				"csr", csr.Name, "commonName", x509cr.Subject.CommonName, "username", csr.Spec.Username)
+			return false, ""
+		}
+		if !r.recognize(csr, x509cr) {
+			klog.InfoS("Leaving Raven CSR pending: certificate template mismatch",
+				"csr", csr.Name, "commonName", x509cr.Subject.CommonName, "username", csr.Spec.Username)
+			return false, ""
+		}
+		return true, r.successMsg
+	}
+
 	for _, r := range recognizers {
 		if r.recognize(csr, x509cr) {
 			successMsg = r.successMsg
@@ -252,10 +287,20 @@ func v1Csr2v1beta1Csr(csr *certificatesv1.CertificateSigningRequest) *certificat
 			Request:    csr.Spec.Request,
 			SignerName: &csr.Spec.SignerName,
 			Usages:     make([]certificatesv1beta1.KeyUsage, 0),
+			Username:   csr.Spec.Username,
+			UID:        csr.Spec.UID,
+			Groups:     csr.Spec.Groups,
 		},
 		Status: certificatesv1beta1.CertificateSigningRequestStatus{
 			Conditions: make([]certificatesv1beta1.CertificateSigningRequestCondition, 0),
 		},
+	}
+
+	if csr.Spec.Extra != nil {
+		v1beata1Csr.Spec.Extra = make(map[string]certificatesv1beta1.ExtraValue, len(csr.Spec.Extra))
+		for key, value := range csr.Spec.Extra {
+			v1beata1Csr.Spec.Extra[key] = certificatesv1beta1.ExtraValue(value)
+		}
 	}
 
 	for _, usage := range csr.Spec.Usages {
@@ -283,12 +328,22 @@ func v1beta1Csr2v1Csr(csr *certificatesv1beta1.CertificateSigningRequest) *certi
 	v1Csr := &certificatesv1.CertificateSigningRequest{
 		ObjectMeta: csr.ObjectMeta,
 		Spec: certificatesv1.CertificateSigningRequestSpec{
-			Request: csr.Spec.Request,
-			Usages:  make([]certificatesv1.KeyUsage, 0),
+			Request:  csr.Spec.Request,
+			Usages:   make([]certificatesv1.KeyUsage, 0),
+			Username: csr.Spec.Username,
+			UID:      csr.Spec.UID,
+			Groups:   csr.Spec.Groups,
 		},
 		Status: certificatesv1.CertificateSigningRequestStatus{
 			Conditions: make([]certificatesv1.CertificateSigningRequestCondition, 0),
 		},
+	}
+
+	if csr.Spec.Extra != nil {
+		v1Csr.Spec.Extra = make(map[string]certificatesv1.ExtraValue, len(csr.Spec.Extra))
+		for key, value := range csr.Spec.Extra {
+			v1Csr.Spec.Extra[key] = certificatesv1.ExtraValue(value)
+		}
 	}
 
 	if csr.Spec.SignerName != nil {
@@ -340,6 +395,23 @@ func isYurtTLSServerCert(csr *certificatesv1.CertificateSigningRequest, x509cr *
 	return true
 }
 
+// isYurtHubServerCert is used to recognize csr from yurthub https server. yurthub requests the
+// certificate with its node client certificate, and the certificate carries the kube-apiserver
+// service names as SANs, so only the node named in the CommonName may request it.
+func isYurtHubServerCert(csr *certificatesv1.CertificateSigningRequest, x509cr *x509.CertificateRequest) bool {
+	if !isYurtTLSServerCert(csr, x509cr) {
+		return false
+	}
+
+	if csr.Spec.Username != x509cr.Subject.CommonName {
+		klog.Warningf("CSR %s: requester username %q does not match requested CommonName %q",
+			csr.Name, csr.Spec.Username, x509cr.Subject.CommonName)
+		return false
+	}
+
+	return true
+}
+
 // isYurtHubNodeCert is used to recognize csr for yurthub client that forwards edge side requests to kube-apiserver
 func isYurtHubNodeCert(csr *certificatesv1.CertificateSigningRequest, x509cr *x509.CertificateRequest) bool {
 	if csr.Spec.SignerName != certificatesv1.KubeAPIServerClientSignerName {
@@ -359,6 +431,21 @@ func isYurtHubNodeCert(csr *certificatesv1.CertificateSigningRequest, x509cr *x5
 	if !strings.HasPrefix(x509cr.Subject.CommonName, "system:node:") {
 		return false
 	}
+
+	// SECURITY FIX: Bind the requester identity to the requested node identity.
+	// This prevents lateral movement where one node requests certs for another node.
+	// Exception: system:bootstrappers group is allowed for initial node certificate issuance.
+	if strings.HasPrefix(csr.Spec.Username, "system:node:") {
+		// An existing node is requesting a cert - the CN must match the requesting node's identity
+		if csr.Spec.Username != x509cr.Subject.CommonName {
+			klog.Warningf("CSR %s: requester username %q does not match requested CommonName %q",
+				csr.Name, csr.Spec.Username, x509cr.Subject.CommonName)
+			return false
+		}
+	}
+	// If username does not start with "system:node:", it should be a bootstrap token (system:bootstrappers).
+	// Bootstrap tokens are allowed to request node certs during initial join.
+	// We don't need additional checks here as the API server already validates bootstrap token permissions.
 
 	if !clientRequiredUsages.Equal(usagesToSet(csr.Spec.Usages)) {
 		return false

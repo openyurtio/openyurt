@@ -325,15 +325,20 @@ func (cm *cacheManager) prepareGvkForListObj(gvr schema.GroupVersionResource) (s
 }
 
 func completeListObjWithObjs(listObj runtime.Object, objs []runtime.Object) error {
-	listRv := 0
-	rvStr := ""
-	rvInt := 0
+	var listRv uint64
 	accessor := meta.NewAccessor()
 	for i := range objs {
-		rvStr, _ = accessor.ResourceVersion(objs[i])
-		rvInt, _ = strconv.Atoi(rvStr)
-		if rvInt > listRv {
-			listRv = rvInt
+		rvStr, err := accessor.ResourceVersion(objs[i])
+		if err != nil || len(rvStr) == 0 {
+			continue
+		}
+		rvUint, err := strconv.ParseUint(rvStr, 10, 64)
+		if err != nil {
+			klog.Warningf("failed to parse resourceVersion %q: %v", rvStr, err)
+			continue
+		}
+		if rvUint > listRv {
+			listRv = rvUint
 		}
 	}
 
@@ -341,7 +346,7 @@ func completeListObjWithObjs(listObj runtime.Object, objs []runtime.Object) erro
 		return fmt.Errorf("could not meta set list with %d objects, %v", len(objs), err)
 	}
 
-	return accessor.SetResourceVersion(listObj, strconv.Itoa(listRv))
+	return accessor.SetResourceVersion(listObj, strconv.FormatUint(listRv, 10))
 }
 
 func generateEmptyListObjOfGVK(listGvk schema.GroupVersionKind) (runtime.Object, error) {
@@ -437,9 +442,11 @@ func (cm *cacheManager) saveWatchObject(ctx context.Context, info *apirequest.Re
 				} else {
 					updateObjCnt++
 				}
-				errMsg := cm.updateInMemoryCache(ctx, info, obj)
-				if errMsg != nil {
-					klog.Errorf("failed to update cache, %v", errMsg)
+				if err == nil {
+					errMsg := cm.updateInMemoryCache(ctx, info, obj)
+					if errMsg != nil {
+						klog.Errorf("failed to update cache, %v", errMsg)
+					}
 				}
 			case watch.Deleted:
 				err = cm.storage.Delete(key)
@@ -455,7 +462,11 @@ func (cm *cacheManager) saveWatchObject(ctx context.Context, info *apirequest.Re
 			}
 
 			if err != nil {
-				klog.Errorf("could not process watch object %s, %v", key.Key(), err)
+				if errors.Is(err, storage.ErrStorageAccessConflict) {
+					klog.V(2).Infof("could not process watch object %s, %v", key.Key(), err)
+				} else {
+					klog.Errorf("could not process watch object %s, %v", key.Key(), err)
+				}
 			}
 		case watch.Bookmark:
 			rv, _ := accessor.ResourceVersion(obj)
@@ -679,13 +690,13 @@ func (cm *cacheManager) storeObjectWithKey(key storage.Key, obj runtime.Object) 
 		if err := cm.storage.Create(key, obj); err != nil {
 			if errors.Is(err, storage.ErrStorageAccessConflict) {
 				klog.V(2).Infof("skip to cache obj because key(%s) is under processing", key.Key())
-				return nil
+				return err
 			}
 			return fmt.Errorf("could not create obj of key: %s, %v", key.Key(), err)
 		}
 	case errors.Is(err, storage.ErrStorageAccessConflict):
 		klog.V(2).Infof("skip to cache watch event because key(%s) is under processing", key.Key())
-		return nil
+		return err
 	default:
 		return fmt.Errorf("could not store obj with rv %s of key: %s, %v", newRv, key.Key(), err)
 	}

@@ -19,6 +19,7 @@ package yurthub
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +28,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -444,7 +446,7 @@ func TestCheckAndInstallYurthub(t *testing.T) {
 			return oldLookPath(file)
 		}
 
-		err = CheckAndInstallYurthub("v1.7.0")
+		err = CheckAndInstallYurthub("v1.7.0", "")
 		if err != nil {
 			t.Errorf("CheckAndInstallYurthub() error = %v, wantErr %v", err, nil)
 		}
@@ -495,7 +497,7 @@ func TestCheckAndInstallYurthub(t *testing.T) {
 			return nil
 		}
 
-		err := CheckAndInstallYurthub("v1.7.0-6fc029d")
+		err := CheckAndInstallYurthub("v1.7.0-6fc029d", "")
 		assert.NoError(t, err)
 	})
 
@@ -512,9 +514,46 @@ func TestCheckAndInstallYurthub(t *testing.T) {
 			return nil
 		}
 
-		err := CheckAndInstallYurthub("6fc029d")
+		err := CheckAndInstallYurthub("6fc029d", "")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "can not parse yurthub release version")
+	})
+
+	t.Run("Yurthub binary URL is used and skips version resolution", func(t *testing.T) {
+		lookPath = func(file string) (string, error) {
+			if file == yurthubExecStartPath {
+				return "", &os.PathError{Op: "stat", Path: file, Err: os.ErrNotExist}
+			}
+			return oldLookPath(file)
+		}
+
+		wantURL := "https://example.com/releases/download/yurthub-linux-amd64.tar.gz"
+		downloadFile = func(url, savePath string, retry int) error {
+			if url != wantURL {
+				t.Fatalf("unexpected download url: %s, want %s", url, wantURL)
+			}
+			if filepath.Base(savePath) != customYurthubPackageName {
+				t.Fatalf("unexpected save path: %s", savePath)
+			}
+			return nil
+		}
+		untar = func(src, dst string) error {
+			binaryDir := filepath.Join(dst, fmt.Sprintf("linux-%s", runtime.GOARCH))
+			if err := os.MkdirAll(binaryDir, 0755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(binaryDir, constants.Yurthub), []byte("dummy"), 0755)
+		}
+		copyFile = func(src, dest string, mode os.FileMode) error {
+			if dest != yurthubExecStartPath {
+				t.Fatalf("unexpected copy destination: %s", dest)
+			}
+			return nil
+		}
+
+		// The version is unresolvable on purpose: an explicit URL must make it irrelevant.
+		err := CheckAndInstallYurthub("dev-6fc029d", wantURL)
+		assert.NoError(t, err)
 	})
 }
 
@@ -795,7 +834,7 @@ func Test_CheckAndInstallYurthub_LookPathErrorCausesDownloadAttempt(t *testing.T
 		return errors.New("simulated download failure")
 	}
 
-	err := CheckAndInstallYurthub("v0.0.0-test")
+	err := CheckAndInstallYurthub("v0.0.0-test", "")
 	if err == nil {
 		t.Fatalf("CheckAndInstallYurthub() expected to return an error when binary missing and download/copy fails, but got nil")
 	}
@@ -1357,5 +1396,114 @@ func Test_CheckYurthubHealthz_WithTimeout(t *testing.T) {
 	}
 
 	err := CheckYurthubServiceHealth("127.0.0.1")
+	assert.Error(t, err)
+}
+
+func Test_pollYurthubEndpointOK_Success(t *testing.T) {
+	ts := newLocalHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer ts.Close()
+
+	err := pollYurthubEndpointOK(ts.URL, 50*time.Millisecond, 2*time.Second)
+	assert.NoError(t, err)
+}
+
+func Test_pollYurthubEndpointOK_EventualOK(t *testing.T) {
+	var calls atomic.Int32
+	ts := newLocalHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("NotReady"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer ts.Close()
+
+	err := pollYurthubEndpointOK(ts.URL, 50*time.Millisecond, 3*time.Second)
+	assert.NoError(t, err)
+	assert.GreaterOrEqual(t, calls.Load(), int32(3))
+}
+
+func Test_pollYurthubEndpointOK_TimesOutWhenNeverOK(t *testing.T) {
+	ts := newLocalHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("NotReady"))
+	}))
+	defer ts.Close()
+
+	err := pollYurthubEndpointOK(ts.URL, 50*time.Millisecond, 300*time.Millisecond)
+	assert.Error(t, err)
+}
+
+func Test_pollYurthubEndpointOK_ContextPropagation(t *testing.T) {
+	release := make(chan struct{})
+	ts := newLocalHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer ts.Close()
+	defer close(release)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- pollYurthubEndpointOK(ts.URL, 100*time.Millisecond, 400*time.Millisecond)
+	}()
+
+	select {
+	case err := <-done:
+		assert.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("pollYurthubEndpointOK did not return after the timeout; context was not propagated to the in-flight request")
+	}
+}
+
+func Test_pollYurthubEndpointOK_PerRequestTimeoutBoundsStalledSocket(t *testing.T) {
+	var hits int32
+	ts := newLocalHTTPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+
+	err := pollYurthubEndpointOK(ts.URL, 100*time.Millisecond, 700*time.Millisecond)
+	assert.Error(t, err)
+	assert.GreaterOrEqual(t, atomic.LoadInt32(&hits), int32(2),
+		"a stalled endpoint must be retried across poll iterations; each request should be bounded by the interval, not the full timeout")
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func Test_CheckYurthubHealthzAndReadyz_OK(t *testing.T) {
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+
+	var paths []string
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		paths = append(paths, req.URL.Path)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("OK")),
+			Header:     make(http.Header),
+			Request:    req,
+		}, nil
+	})
+
+	assert.NoError(t, CheckYurthubHealthz("127.0.0.1"))
+	assert.NoError(t, CheckYurthubReadyz("127.0.0.1"))
+	assert.Equal(t, []string{constants.ServerHealthzURLPath, constants.ServerReadyzURLPath}, paths)
+}
+
+func Test_pollYurthubEndpointOK_RequestBuildError(t *testing.T) {
+	err := pollYurthubEndpointOK("http://%zz", 10*time.Millisecond, 50*time.Millisecond)
 	assert.Error(t, err)
 }
