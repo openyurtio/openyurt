@@ -82,14 +82,11 @@ func localCacheHandler(handler NonResourceHandler, healthChecker healthchecker.I
 			URLPath:         path,
 		}
 		if nonResourceData, err := sw.GetClusterInfo(key); err == nil {
-			w.WriteHeader(http.StatusOK)
-			writeRawJSON(nonResourceData, w)
+			writeRawJSON(http.StatusOK, nonResourceData, w)
 		} else if err == storage.ErrStorageNotFound {
-			w.WriteHeader(http.StatusNotFound)
-			writeErrResponse(path, err, w)
+			writeErrResponse(path, http.StatusNotFound, err, w)
 		} else {
-			w.WriteHeader(http.StatusInternalServerError)
-			writeErrResponse(path, err, w)
+			writeErrResponse(path, http.StatusInternalServerError, err, w)
 		}
 	})
 }
@@ -106,18 +103,27 @@ func nonResourceHandler(kubeClient *kubernetes.Clientset, sw cachemanager.Storag
 		result.StatusCode(code)
 		if result.Error() != nil {
 			err := result.Error()
-			w.WriteHeader(*code)
-			writeErrResponse(path, err, w)
+			statusCode := *code
+			if statusCode < 100 || statusCode > 999 {
+				statusCode = int(responsewriters.ErrorToAPIStatus(err).Code)
+				if statusCode < 100 || statusCode > 999 {
+					statusCode = http.StatusInternalServerError
+				}
+			}
+			writeErrResponse(path, statusCode, err, w)
 		} else {
 			body, _ := result.Raw()
-			w.WriteHeader(*code)
-			writeRawJSON(body, w)
+			statusCode := *code
+			if statusCode < 100 || statusCode > 999 {
+				statusCode = http.StatusOK
+			}
+			writeRawJSON(statusCode, body, w)
 			sw.SaveClusterInfo(key, body)
 		}
 	})
 }
 
-func writeErrResponse(path string, err error, w http.ResponseWriter) {
+func writeErrResponse(path string, statusCode int, err error, w http.ResponseWriter) {
 	klog.Errorf("could not handle %s non resource request, %v", path, err)
 	status := responsewriters.ErrorToAPIStatus(err)
 	output, err := json.Marshal(status)
@@ -125,10 +131,11 @@ func writeErrResponse(path string, err error, w http.ResponseWriter) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeRawJSON(output, w)
+	writeRawJSON(statusCode, output, w)
 }
 
-func writeRawJSON(output []byte, w http.ResponseWriter) {
+func writeRawJSON(statusCode int, output []byte, w http.ResponseWriter) {
 	w.Header().Set(yurtutil.HTTPHeaderContentType, yurtutil.HTTPContentTypeJSON)
+	w.WriteHeader(statusCode)
 	w.Write(output)
 }

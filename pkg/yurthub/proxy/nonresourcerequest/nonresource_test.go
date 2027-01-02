@@ -272,3 +272,79 @@ func TestNonResourceHandler(t *testing.T) {
 		})
 	}
 }
+
+func TestNonResourceHandlerTransportErrorAndContentType(t *testing.T) {
+	dStorage, err := disk.NewDiskStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("disk initialize error: %v", err)
+	}
+	sw := cachemanager.NewStorageWrapper(dStorage)
+
+	t.Run("transport error without http status does not panic", func(t *testing.T) {
+		fakeClient := &fakerest.RESTClient{
+			Client: fakerest.CreateHTTPClient(func(request *http.Request) (*http.Response, error) {
+				return nil, errors.New("dial tcp 10.0.0.1:6443: connection refused")
+			}),
+			NegotiatedSerializer: scheme.Codecs.WithoutConversion(),
+			GroupVersion:         schema.GroupVersion{Group: "", Version: "v1"},
+			VersionedAPIPath:     "/version",
+		}
+		var kubeClient kubernetes.Clientset
+		kubeClient.DiscoveryClient = discovery.NewDiscoveryClient(fakeClient)
+
+		req, err := http.NewRequest("GET", "/version", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := httptest.NewRecorder()
+		nonResourceHandler(&kubeClient, sw, "/version").ServeHTTP(resp, req)
+
+		res := resp.Result()
+		if res.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("expect status code %d, got %d", http.StatusInternalServerError, res.StatusCode)
+		}
+		if got := res.Header.Get("Content-Type"); got != "application/json" {
+			t.Fatalf("expect Content-Type application/json, got %q", got)
+		}
+		b, _ := io.ReadAll(res.Body)
+		var status metav1.Status
+		if err := json.Unmarshal(b, &status); err != nil {
+			t.Fatalf("failed to unmarshal status response: %v", err)
+		}
+		if status.Code != http.StatusInternalServerError {
+			t.Fatalf("expect metav1 status code %d, got %d", http.StatusInternalServerError, status.Code)
+		}
+	})
+
+	t.Run("success response sets json content-type before writeheader", func(t *testing.T) {
+		payload := []byte(`{"major":"1","minor":"34"}`)
+		fakeClient := &fakerest.RESTClient{
+			Client: fakerest.CreateHTTPClient(func(request *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(bytes.NewReader(payload)),
+				}, nil
+			}),
+			NegotiatedSerializer: scheme.Codecs.WithoutConversion(),
+			GroupVersion:         schema.GroupVersion{Group: "", Version: "v1"},
+			VersionedAPIPath:     "/version",
+		}
+		var kubeClient kubernetes.Clientset
+		kubeClient.DiscoveryClient = discovery.NewDiscoveryClient(fakeClient)
+
+		req, err := http.NewRequest("GET", "/version", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := httptest.NewRecorder()
+		nonResourceHandler(&kubeClient, sw, "/version").ServeHTTP(resp, req)
+
+		res := resp.Result()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("expect status code %d, got %d", http.StatusOK, res.StatusCode)
+		}
+		if got := res.Header.Get("Content-Type"); got != "application/json" {
+			t.Fatalf("expect Content-Type application/json, got %q", got)
+		}
+	})
+}
