@@ -565,3 +565,109 @@ func TestApplyTweaksToDeployment(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyAdvancedTweaksRemoveAndMapReplace(t *testing.T) {
+	t.Run("deployment remove and map replace", func(t *testing.T) {
+		dep := testDeployment.DeepCopy()
+		dep.Annotations = map[string]string{
+			"keep":      "yes",
+			"remove-me": "old",
+		}
+		dep.Spec.MinReadySeconds = 30
+		dep.Spec.Template.Spec.Containers[0].Args = []string{"--debug"}
+
+		tweaks := []*v1beta1.Tweaks{
+			{
+				Patches: []v1beta1.Patch{
+					{
+						Operation: v1beta1.REMOVE,
+						Path:      "/metadata/annotations/remove-me",
+					},
+					{
+						Operation: v1beta1.REMOVE,
+						Path:      "/spec/minReadySeconds",
+					},
+					{
+						Operation: v1beta1.REMOVE,
+						Path:      "/spec/template/spec/containers/0/args",
+					},
+				},
+			},
+		}
+
+		err := ApplyTweaksToDeployment(dep, tweaks)
+		assert.NoError(t, err)
+		assert.Equal(t, map[string]string{"keep": "yes"}, dep.Annotations)
+		assert.Equal(t, int32(0), dep.Spec.MinReadySeconds)
+		assert.Empty(t, dep.Spec.Template.Spec.Containers[0].Args)
+
+		replaceTweaks := []*v1beta1.Tweaks{
+			{
+				Patches: []v1beta1.Patch{
+					{
+						Operation: v1beta1.REPLACE,
+						Path:      "/metadata/annotations",
+						Value: apiextensionsv1.JSON{
+							Raw: []byte(`{"only":"new"}`),
+						},
+					},
+				},
+			},
+		}
+		err = ApplyTweaksToDeployment(dep, replaceTweaks)
+		assert.NoError(t, err)
+		assert.Equal(t, map[string]string{"only": "new"}, dep.Annotations)
+	})
+
+	t.Run("statefulset remove and map replace", func(t *testing.T) {
+		sts := testStatefulSet.DeepCopy()
+		sts.Annotations = map[string]string{
+			"keep":      "yes",
+			"remove-me": "old",
+		}
+		sts.Spec.MinReadySeconds = 30
+		sts.Spec.Template.Spec.Containers[0].Args = []string{"--debug"}
+
+		tweaks := []*v1beta1.Tweaks{
+			{
+				Patches: []v1beta1.Patch{
+					{
+						Operation: v1beta1.REMOVE,
+						Path:      "/metadata/annotations/remove-me",
+					},
+					{
+						Operation: v1beta1.REMOVE,
+						Path:      "/spec/minReadySeconds",
+					},
+					{
+						Operation: v1beta1.REMOVE,
+						Path:      "/spec/template/spec/containers/0/args",
+					},
+				},
+			},
+		}
+
+		err := ApplyTweaksToStatefulSet(sts, tweaks)
+		assert.NoError(t, err)
+		assert.Equal(t, map[string]string{"keep": "yes"}, sts.Annotations)
+		assert.Equal(t, int32(0), sts.Spec.MinReadySeconds)
+		assert.Empty(t, sts.Spec.Template.Spec.Containers[0].Args)
+
+		replaceTweaks := []*v1beta1.Tweaks{
+			{
+				Patches: []v1beta1.Patch{
+					{
+						Operation: v1beta1.REPLACE,
+						Path:      "/metadata/annotations",
+						Value: apiextensionsv1.JSON{
+							Raw: []byte(`{"only":"new"}`),
+						},
+					},
+				},
+			},
+		}
+		err = ApplyTweaksToStatefulSet(sts, replaceTweaks)
+		assert.NoError(t, err)
+		assert.Equal(t, map[string]string{"only": "new"}, sts.Annotations)
+	})
+}
