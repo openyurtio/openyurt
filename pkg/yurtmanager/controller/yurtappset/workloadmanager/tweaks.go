@@ -163,9 +163,11 @@ func applyAdvancedTweaksToDeployment(deployment *v1.Deployment, tweaks []*v1beta
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(patchedData, deployment); err != nil {
+	var patched v1.Deployment
+	if err := json.Unmarshal(patchedData, &patched); err != nil {
 		return err
 	}
+	*deployment = patched
 
 	klog.V(5).Infof("Apply AdvancedTweaks %v successfully: patched deployment %+v", patchOperations, deployment)
 	return nil
@@ -195,9 +197,11 @@ func applyAdvancedTweaksToStatefulSet(statefulset *v1.StatefulSet, tweaks []*v1b
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(patchedData, statefulset); err != nil {
+	var patched v1.StatefulSet
+	if err := json.Unmarshal(patchedData, &patched); err != nil {
 		return err
 	}
+	*statefulset = patched
 
 	klog.V(5).Infof("Apply AdvancedTweaks %v successfully: patched statefulset %+v", patchOperations, statefulset)
 	return nil
